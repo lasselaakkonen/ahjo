@@ -294,12 +294,24 @@ func CaptureGit(target, slug string) error {
 	return nil
 }
 
+// snapshotIdentityEnv pins the author/committer of snapshot commits. They are
+// private refs that are never pushed, and mirror runs inside the Lima VM whose
+// home deliberately has no git identity (the user's identity is only bridged
+// into containers), so without this commit-tree fails "Author identity
+// unknown" on any target repo lacking a repo-local user.name/user.email.
+var snapshotIdentityEnv = []string{
+	"GIT_AUTHOR_NAME=ahjo",
+	"GIT_AUTHOR_EMAIL=ahjo@localhost",
+	"GIT_COMMITTER_NAME=ahjo",
+	"GIT_COMMITTER_EMAIL=ahjo@localhost",
+}
+
 func commitTree(target, tree, parent, msg string) (string, error) {
 	args := []string{"commit-tree", tree, "-m", msg}
 	if parent != "" {
 		args = append(args, "-p", parent)
 	}
-	return runGit(target, nil, args...)
+	return runGit(target, snapshotIdentityEnv, args...)
 }
 
 // CaptureEmpty records that target was empty (or absent) at mirror-on time, so

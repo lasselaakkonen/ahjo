@@ -647,3 +647,23 @@ func TestRevert_DoesNotRunHooks(t *testing.T) {
 		t.Error("a hook in the target's .git was executed")
 	}
 }
+
+// TestCaptureGitWithoutIdentity covers the Lima-VM case: mirror runs where no
+// git identity is configured anywhere. user.useConfigOnly forbids git's
+// hostname-based fallback so the missing identity fails deterministically.
+func TestCaptureGitWithoutIdentity(t *testing.T) {
+	requireGit(t)
+	isolate(t)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := newGitRepo(t)
+	write(t, dir, "a", "x")
+	gitC(t, dir, "add", "a")
+	gitC(t, dir, "commit", "-q", "-m", "c")
+	gitC(t, dir, "config", "--unset", "user.email")
+	gitC(t, dir, "config", "--unset", "user.name")
+	gitC(t, dir, "config", "user.useConfigOnly", "true")
+	write(t, dir, "a", "dirty")
+	if err := mirror.CaptureGit(dir, "s"); err != nil {
+		t.Fatalf("CaptureGit without identity: %v", err)
+	}
+}
