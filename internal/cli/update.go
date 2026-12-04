@@ -61,6 +61,7 @@ on the Mac drives the whole chain.`,
 func vmUpdateSteps(ctx context.Context) []initflow.Step {
 	return []initflow.Step{
 		subuidGrantStep(),
+		limaDNSStep(),
 		inotifySysctlStep(),
 		networkHardeningStep(),
 		{
