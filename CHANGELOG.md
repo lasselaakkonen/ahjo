@@ -73,6 +73,7 @@
 
 ### Fixed
 
+- macOS: the Lima VM no longer sends DNS lookups to Lima's built-in host resolver. That resolver does not cache, so repeated lookups from containers (for example every `gh` call resolving `api.github.com`) each reached your upstream DNS, which could use up a metered DNS quota. `ahjo init` and `ahjo update` now write a systemd-networkd drop-in (`/etc/systemd/network/10-netplan-eth0.network.d/90-ahjo-no-dns.conf`) in the VM that removes it from `eth0`, so all DNS goes through the macOS DNS proxy on the vzNAT interface (`lima0`), which caches. The step is skipped when no other Lima interface has a DNS server, and on bare-metal Linux. Existing installs: run `ahjo update` once; `ahjo doctor` warns until then.
 - `ahjo top` on macOS showed gh's "not logged in" error in the `pr:` row for repos with a stored PAT. Since the PAT stopped being persisted on the container, the PR lookup ran without it. `top` now reads the repo's PAT from the Keychain (once per session) and relays it to the PR lookup the same way `ahjo shell` does.
 
 ### Changed (mirror)

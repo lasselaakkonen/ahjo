@@ -170,6 +170,7 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
 			},
 		},
 		subuidGrantStep(),
+		limaDNSStep(),
 		inotifySysctlStep(),
 		{
 			Title: "Initialize Incus with explicit subnet (preseed)",

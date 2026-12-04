@@ -11,6 +11,8 @@ import (
 
 	"github.com/lasselaakkonen/ahjo/internal/git"
 	"github.com/lasselaakkonen/ahjo/internal/incus"
+	"github.com/lasselaakkonen/ahjo/internal/initflow"
+	"github.com/lasselaakkonen/ahjo/internal/lima"
 	"github.com/lasselaakkonen/ahjo/internal/paths"
 	"github.com/lasselaakkonen/ahjo/internal/registry"
 	"github.com/lasselaakkonen/ahjo/internal/tokenstore"
@@ -51,6 +53,9 @@ func Run() []Problem {
 	ps = append(ps, checkGitIdentity())
 	ps = append(ps, checkStoragePool())
 	ps = append(ps, checkNetworkHardening())
+	if p, ok := checkLimaDNS(); ok {
+		ps = append(ps, p)
+	}
 	ps = append(ps, checkAhjoBase())
 	return ps
 }
@@ -425,6 +430,32 @@ func networkHardeningProblem(status incus.NetworkHardeningStatus, err error) Pro
 		}
 	}
 	return Problem{Severity: OK, Title: "incusbr0 egress firewall and container isolation active"}
+}
+
+// checkLimaDNS warns when a Lima VM still sends DNS to Lima's host resolver
+// although the vzNAT link could serve it (installs that have not run
+// `ahjo update` since the drop-in shipped). It reports nothing outside a Lima
+// VM, and nothing when the state cannot be read: it is a cost warning, not a
+// health check.
+func checkLimaDNS() (Problem, bool) {
+	if !lima.IsGuest() {
+		return Problem{}, false
+	}
+	resolver, err := incus.LimaHostIPv4()
+	if err != nil {
+		return Problem{}, false
+	}
+	linkDNS, err := initflow.ResolvedLinkDNS()
+	if err != nil || !initflow.LimaResolverInUse(linkDNS, resolver.String()) {
+		return Problem{}, false
+	}
+	return Problem{
+		Severity: Warn,
+		Title:    "VM DNS goes through Lima's host resolver, which does not cache",
+		Detail: "repeated lookups from containers each reach your upstream DNS; " +
+			"the macOS DNS proxy on lima0 caches them",
+		Fix: "ahjo update",
+	}, true
 }
 
 func checkAhjoBase() Problem {
