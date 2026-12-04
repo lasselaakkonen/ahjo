@@ -12,3 +12,6 @@
 .claude/
 
 .private/
+# Local planning notes and git worktrees (per-machine scratch).
+.plans/
+.worktrees/
