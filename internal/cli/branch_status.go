@@ -140,23 +140,16 @@ func applyGitStatus(container string, bs *top.BranchStatus) {
 // Two-phase fetch — why:
 //
 // The full --json field set includes statusCheckRollup, which traverses
-// into commit→checkRuns under the hood. Fine-grained PATs cannot reach
-// the Checks API at all on private repos
-// (https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
-// — "PAT v2 limitations": "fine-grained tokens currently lack support
-// for … interacting with the Checks API"). GitHub disabled the Checks
-// scope on fine-grained PATs during the beta and hasn't re-enabled it;
-// the open tracking thread is
-// https://github.com/orgs/community/discussions/129512, and the broader
-// GraphQL coverage roadmap entry is
-// https://github.com/github/roadmap/issues/622. There's no REST escape
-// hatch: both protocols resolve to the same gated backend, and the
-// legacy "commit statuses" API is a different signal that GitHub
-// Actions doesn't write to.
+// into commit→checkRuns under the hood. That needs the fine-grained PAT's
+// "Checks: read" (and "Commit statuses: read") permission; ahjo's PAT
+// template requests both, but tokens minted before that, or by hand
+// without them, get "Resource not accessible by personal access token".
+// Re-minting with `ahjo repo set-token` fixes it.
 //
 // So we try the combined query first — classic PATs and any PAT on a
 // public repo get the rollup in one round-trip — and only fall back to
-// a stripped query when GitHub explicitly rejects the Checks read. The
+// a stripped query when GitHub explicitly rejects the Checks read
+// (a token lacking checks/statuses read). The
 // fallback drops the checks tag entirely; icons.go renders pr.Checks
 // == "" as the plain "◉ open" badge. We deliberately do NOT swallow
 // other errors (network, missing pull_requests permission, repo not
@@ -165,7 +158,7 @@ func applyGitStatus(container string, bs *top.BranchStatus) {
 func applyPRStatus(container, owner, name, branch string, bs *top.BranchStatus) {
 	rows, err := fetchPRRows(container, owner, name, branch, true)
 	if err != nil && isChecksAPIDenied(err) {
-		// Fine-grained-PAT-on-private-repo path: GitHub rejected the
+		// Token-lacks-checks-permission path: GitHub rejected the
 		// Checks read but the rest of the query is fine. Retry without
 		// statusCheckRollup and continue with no checks tag.
 		rows, err = fetchPRRows(container, owner, name, branch, false)
@@ -193,8 +186,8 @@ func applyPRStatus(container, owner, name, branch string, bs *top.BranchStatus) 
 
 // fetchPRRows runs `gh pr list` once and decodes the JSON. When
 // withRollup is false the call omits statusCheckRollup from the --json
-// field set, which is the form fine-grained PATs can serve on private
-// repos. Decoded rows always carry an empty StatusCheckRollup in that
+// field set, which is the form a PAT without checks/statuses read can
+// serve. Decoded rows always carry an empty StatusCheckRollup in that
 // mode, which is the right input for summarizeChecks (returns "").
 func fetchPRRows(container, owner, name, branch string, withRollup bool) ([]prRow, error) {
 	fields := "number,url,state,title,isDraft"
