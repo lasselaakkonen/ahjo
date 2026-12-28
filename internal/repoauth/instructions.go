@@ -38,6 +38,11 @@ func BuildPATURL(owner, repo string) string {
 	q.Set("contents", "write")
 	q.Set("pull_requests", "write")
 	q.Set("issues", "write")
+	// Read-only: lets gh read PR checks, commit statuses and Actions run
+	// logs (the PR badge in `ahjo top`, /ship and /steward CI watching).
+	q.Set("checks", "read")
+	q.Set("statuses", "read")
+	q.Set("actions", "read")
 	return PATSettingsURL + "?" + q.Encode()
 }
 
@@ -66,6 +71,9 @@ func PrintInstructions(out io.Writer, ownerRepo string) {
 		fmt.Fprintln(out, "          - Contents       (RW — needed to push commits and merge PRs)")
 		fmt.Fprintln(out, "          - Pull requests  (RW)")
 		fmt.Fprintln(out, "          - Issues         (RW)")
+		fmt.Fprintln(out, "          - Checks         (read — PR checks)")
+		fmt.Fprintln(out, "          - Commit statuses (read)")
+		fmt.Fprintln(out, "          - Actions        (read — CI run logs)")
 		fmt.Fprintln(out, "          - Metadata       (read — required)")
 		fmt.Fprintln(out, "        Expiration:         your call")
 	}
