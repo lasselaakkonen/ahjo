@@ -388,6 +388,11 @@ func TestInstallArgvWithholdsRepoToken(t *testing.T) {
 			if argv[0] != "exec" || argv[1] != "c1" {
 				t.Fatalf("argv prefix = %v, want exec c1", argv[:2])
 			}
+			// Must not default to /root, which Features that su to the
+			// container user can't read.
+			if argv[2] != "--cwd" || argv[3] != "/tmp/feature-x" {
+				t.Fatalf("argv cwd = %v, want --cwd /tmp/feature-x", argv[2:4])
+			}
 			tail := strings.Join(argv[len(argv)-3:], " ")
 			if tail != "-- bash /tmp/feature-x/install.sh" {
 				t.Fatalf("argv tail = %q", tail)

@@ -435,10 +435,15 @@ func Apply(ctx context.Context, container string, f Feature, env map[string]stri
 // install.sh runs third-party code as root and must never see the repo PAT.
 // Feature options are spec'd as option names, so no Feature can legitimately
 // need these two keys.
+//
+// The working directory is the Feature's own dir, not incus exec's default of
+// /root: Features drop to the container user with plain `su`, which keeps the
+// cwd, and that user can't enter /root. nvm >= 0.42.0 fails the node Feature
+// there because its `find` can't return to the starting directory.
 func installArgv(container, containerPath string, envv map[string]string) []string {
 	delete(envv, "GH_TOKEN")
 	delete(envv, "GITHUB_TOKEN")
-	args := []string{"exec", container}
+	args := []string{"exec", container, "--cwd", containerPath}
 	for _, k := range sortedKeys(envv) {
 		args = append(args, "--env", k+"="+envv[k])
 	}
