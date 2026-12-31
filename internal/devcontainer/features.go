@@ -384,6 +384,7 @@ func Apply(ctx context.Context, container string, f Feature, env map[string]stri
 	// Layer the per-Feature timeout under the caller's ctx: install.sh still
 	// gets its applyTimeout budget, but a canceled parent (Ctrl-C during a
 	// build / repo-add) tears it down immediately rather than waiting it out.
+	start := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, applyTimeout)
 	defer cancel()
 
@@ -392,7 +393,7 @@ func Apply(ctx context.Context, container string, f Feature, env map[string]stri
 	cmd.Stderr = out
 	if err := cmd.Run(); err != nil {
 		if runCtx.Err() == context.DeadlineExceeded {
-			return fmt.Errorf("Feature %s install.sh timed out after %s", f.ID, applyTimeout)
+			return fmt.Errorf("Feature %s install.sh timed out after %s", f.ID, time.Since(start).Round(time.Second)) // the caller's deadline may be shorter
 		}
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

@@ -15,7 +15,7 @@ func TestLimaDNSStepWiring(t *testing.T) {
 	title := limaDNSStep().Title
 
 	var initTitles []string
-	for _, s := range vmInitSteps(context.Background(), true) {
+	for _, s := range vmInitSteps(context.Background(), vmInitOptions{yes: true}) {
 		initTitles = append(initTitles, s.Title)
 	}
 	if stepIndex(initTitles, title) < 0 {

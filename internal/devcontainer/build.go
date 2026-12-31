@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/lasselaakkonen/ahjo/internal/ahjodevtools"
+	"github.com/lasselaakkonen/ahjo/internal/ahjoharnesses"
 	"github.com/lasselaakkonen/ahjo/internal/ahjoruntime"
+	"github.com/lasselaakkonen/ahjo/internal/config"
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/incus"
 )
 
@@ -52,6 +55,7 @@ var upstreamBaseFeatures = []string{
 type embeddedFeature struct {
 	id          string
 	materialize func(dst string) error
+	options     map[string]string // passed to install.sh as env vars
 }
 
 // embeddedBaseFeatures is the fixed apply order for ahjo's own embedded
@@ -67,8 +71,9 @@ var embeddedBaseFeatures = []embeddedFeature{
 
 // BuildAhjoBase pulls upstream Ubuntu (idempotently), launches a transient
 // container, applies the curated upstream Features (resolved by their own
-// dep metadata) followed by ahjo's embedded Features, publishes the result
-// as `ahjo-base`, and deletes the transient container.
+// dep metadata) followed by ahjo's embedded Features and the harnesses enabled
+// in config.toml, publishes the result as `ahjo-base`, and deletes the
+// transient container.
 //
 // Force-rebuilds when force is true: deletes the ahjo-base alias before
 // publishing so a stale image doesn't shadow the new one. The osbase
@@ -129,6 +134,10 @@ func BuildAhjoBase(ctx context.Context, out io.Writer, force bool) error {
 		if err := applyEmbedded(ctx, buildName, ef, env, out); err != nil {
 			return err
 		}
+	}
+
+	if err := bakeHarnesses(ctx, buildName, out); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(out, "  → incus stop %s\n", buildName)
@@ -247,7 +256,48 @@ func applyEmbedded(ctx context.Context, container string, ef embeddedFeature, en
 		return fmt.Errorf("materialize %s: %w", ef.id, err)
 	}
 	fmt.Fprintf(out, "  → applying embedded feature %s\n", ef.id)
-	return Apply(ctx, container, Feature{ID: ef.id, Dir: tmpDir}, env, out)
+	return Apply(ctx, container, Feature{ID: ef.id, Dir: tmpDir, Options: ef.options}, env, out)
+}
+
+// bakeHarnesses installs the enabled optional harnesses into the build
+// container. A failed install only warns: a force rebuild has already dropped
+// the old ahjo-base, so aborting would leave no image at all because one
+// vendor's download was down. Repos added from the resulting image install the
+// missing harness on first attach. Only cancellation is returned.
+func bakeHarnesses(ctx context.Context, container string, out io.Writer) error {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(out, "  warn: %v; building %s with Claude Code only\n", err, AhjoBaseAlias)
+		return nil
+	}
+	enabled, unknown := harness.Resolve(cfg.Harnesses)
+	for _, name := range unknown {
+		fmt.Fprintf(out, "  warn: config.toml: ignoring unknown harness %q\n", name)
+	}
+	for _, h := range enabled {
+		if h.ID == harness.Claude {
+			continue // ahjo-runtime installed it
+		}
+		// One at a time, so one failure doesn't cost the others.
+		if err := ApplyHarness(ctx, container, h.ID, out); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			fmt.Fprintf(out, "  warn: could not install %s into %s: %v\n        repos added from this image will install it on first attach; `ahjo update` tries again\n", h.Name, AhjoBaseAlias, err)
+		}
+	}
+	return nil
+}
+
+// ApplyHarness installs one optional harness into a running container. Shared
+// by the image build and the attach path, so both produce the same layout.
+// Safe to repeat.
+func ApplyHarness(ctx context.Context, container string, id harness.ID, out io.Writer) error {
+	return applyEmbedded(ctx, container, embeddedFeature{
+		id:          ahjoharnesses.FeatureID,
+		materialize: ahjoharnesses.Materialize,
+		options:     map[string]string{ahjoharnesses.OptionHarnesses: string(id)},
+	}, RuntimeEnv(), out)
 }
 
 // RuntimeEnv is the user-identity envelope every Feature gets. Kept in

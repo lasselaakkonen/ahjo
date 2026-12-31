@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Containers can run Codex next to Claude Code. `ahjo init` asks whether to use it, `ahjo codex <alias>` launches it, and Claude can call it, for example with `codex exec review --base <branch>`. You log in once on the host (on macOS, inside the Lima VM). ahjo copies that login, without its refresh token, into the containers of every repo when you attach, and renews it on the host. Codex is off until you enable it. See [docs/HARNESSES.md](docs/HARNESSES.md).
+- `ahjo harness list|enable|login|disable` manages coding agents after init, and `ahjo init --harnesses codex` (or `none`) presets the choice for unattended setup.
+- `ahjo update` refreshes the enabled coding agents and builds them into `ahjo-base`, which repos you add later use. `ahjo doctor` warns when an enabled one is not installed or not logged in.
+- Existing installs: run `ahjo update` once, then `ahjo harness enable codex`. Each existing container installs Codex the next time you attach. To avoid a download per branch, first attach once to the repo's default branch (`ahjo shell <repo>@<default-branch>`): branches created or recreated after that inherit it.
+
 ### Changed (behaviour change)
 
 - Containers can no longer reach private networks, the host, or each other. `ahjo init` and `ahjo update` attach a network ACL (`ahjo-egress`) to `incusbr0` that rejects traffic to private, loopback, link-local and CGNAT ranges (including the Mac via `host.lima.internal`, the VM, your LAN, VPN and Tailscale, and cloud metadata), and enable port isolation on the default profile's `eth0`. The public IPv4 internet is unchanged.
@@ -73,6 +80,8 @@
 
 ### Fixed
 
+- `--update` on a repo's default branch is now refused. It used to delete the repo's base container, which every branch of the repo is cloned from.
+- The help and docs said `ahjo shell <alias> --update` moves a container to a new `ahjo-base` image. It recreates the container from the repo's base container; only `ahjo repo add` uses `ahjo-base`.
 - macOS: the Lima VM no longer sends DNS lookups to Lima's built-in host resolver. That resolver does not cache, so repeated lookups from containers (for example every `gh` call resolving `api.github.com`) each reached your upstream DNS, which could use up a metered DNS quota. `ahjo init` and `ahjo update` now write a systemd-networkd drop-in (`/etc/systemd/network/10-netplan-eth0.network.d/90-ahjo-no-dns.conf`) in the VM that removes it from `eth0`, so all DNS goes through the macOS DNS proxy on the vzNAT interface (`lima0`), which caches. The step is skipped when no other Lima interface has a DNS server, and on bare-metal Linux. Existing installs: run `ahjo update` once; `ahjo doctor` warns until then.
 - `ahjo top` on macOS showed gh's "not logged in" error in the `pr:` row for repos with a stored PAT. Since the PAT stopped being persisted on the container, the PR lookup ran without it. `top` now reads the repo's PAT from the Keychain (once per session) and relays it to the PR lookup the same way `ahjo shell` does.
 - `ahjo repo add` with the `node` stack failed with "must not contain hard links or unreadable directories" since nvm 0.42.0. ahjo ran each Feature's `install.sh` from `/root`, which the container user that nvm runs as cannot enter. It now runs from the Feature's own directory.

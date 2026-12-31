@@ -12,6 +12,7 @@ import (
 
 	"github.com/lasselaakkonen/ahjo/internal/ahjocontainer"
 	"github.com/lasselaakkonen/ahjo/internal/config"
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/idmap"
 	"github.com/lasselaakkonen/ahjo/internal/incus"
 	"github.com/lasselaakkonen/ahjo/internal/lockfile"
@@ -19,6 +20,12 @@ import (
 	"github.com/lasselaakkonen/ahjo/internal/registry"
 	"github.com/lasselaakkonen/ahjo/internal/terminal"
 	"github.com/lasselaakkonen/ahjo/internal/tokenstore"
+)
+
+// Shared by shell and every harness command.
+const (
+	updateFlagUsage = "destroy the existing container before attaching and recreate it from the repo's default-branch container"
+	forceFlagUsage  = "with --update, skip the /repo cleanliness check and recreate even when uncommitted/unpushed work is present"
 )
 
 func newShellCmd() *cobra.Command {
@@ -34,7 +41,9 @@ in /repo. Use ` + "`ahjo claude`" + ` to launch ` + "`claude`" + ` instead.
 Pass --update to discard the existing container before attaching: ahjo stops
 it, deletes it, and recreates it from the repo's default-branch container
 (running ` + "`git checkout -b <branch>`" + ` again on the fresh COW copy). The
-host-keys, registry entry, and ssh port are preserved.
+host-keys, registry entry, and ssh port are preserved. The default branch itself
+can't be recreated this way, not even with --force: its container is the one the
+others are copied from.
 
 Before recreating with --update, ahjo inspects /repo for uncommitted/unpushed
 work (starting a stopped container for the check, after prompting). If /repo
@@ -45,13 +54,15 @@ proceed; pass --force to skip the check and recreate anyway.`,
 			return runShell(cmd.Context(), args[0], update, force)
 		},
 	}
-	cmd.Flags().BoolVar(&update, "update", false, "destroy the existing container before attaching so it picks up the current ahjo-base image")
-	cmd.Flags().BoolVar(&force, "force", false, "with --update, skip the /repo cleanliness check and recreate even when uncommitted/unpushed work is present")
+	cmd.Flags().BoolVar(&update, "update", false, updateFlagUsage)
+	cmd.Flags().BoolVar(&force, "force", false, forceFlagUsage)
 	return cmd
 }
 
 func runShell(ctx context.Context, alias string, update, force bool) error {
-	br, containerName, err := prepareBranchContainer(ctx, alias, update, force, "")
+	// A broken config.toml doesn't block the shell; branchEnv reports it.
+	enabled, _ := loadEnabledHarnesses(cobraOutErr())
+	br, containerName, err := prepareBranchContainer(ctx, alias, update, force, "", enabled, "")
 	if err != nil {
 		return err
 	}
@@ -83,15 +94,19 @@ func runShell(ctx context.Context, alias string, update, force bool) error {
 
 // prepareBranchContainer resolves the branch by alias, ensures its container
 // exists (recreating from the default-branch base when missing or --update),
-// starts it, wires the ssh proxy + sshd, and reconciles auto-expose. Returns
-// the branch row and the resolved container name ready for an attach call.
+// starts it, wires the ssh proxy + sshd, installs missing harnesses and passes
+// their logins in, and reconciles auto-expose. Returns the branch row and the
+// resolved container name ready for an attach call.
+//
+// enabled is the harness set the container should have; launch is the one about
+// to be started ("" for a plain shell). See prepareHarnesses.
 //
 // containerConfig is forwarded to EnsureBranch's auto-add path
 // (--container-config: built-in stack name / repo-local .ahjo/<name>.json /
 // host path / "bare"). Pass "" to fall back to the standard resolution
 // (in-repo ahjocontainer.json or interactive picker on a TTY). Ignored
 // when the repo or branch is already registered.
-func prepareBranchContainer(ctx context.Context, alias string, update, force bool, containerConfig string) (*registry.Branch, string, error) {
+func prepareBranchContainer(ctx context.Context, alias string, update, force bool, containerConfig string, enabled []harness.Harness, launch harness.ID) (*registry.Branch, string, error) {
 	if _, err := EnsureBranch(ctx, alias, containerConfig); err != nil {
 		return nil, "", err
 	}
@@ -109,9 +124,20 @@ func prepareBranchContainer(ctx context.Context, alias string, update, force boo
 		return nil, "", fmt.Errorf("registry row for %q has no incus_name; recreate with `ahjo rm %s && ahjo create`", alias, alias)
 	}
 
+	// Before anything is stopped or deleted, and regardless of --force.
+	if update && isRepoBase(reg.FindRepo(br.Repo), containerName) {
+		return nil, "", updateBaseError(reg.FindRepo(br.Repo), alias)
+	}
 	exists, err := incus.ContainerExists(containerName)
 	if err != nil {
 		return nil, "", err
+	}
+	// Also before --update deletes: with no base to copy, the branch container
+	// would be gone for good.
+	if update || !exists {
+		if err := requireRepoBase(reg.FindRepo(br.Repo), br); err != nil {
+			return nil, "", err
+		}
 	}
 	if update {
 		if exists {
@@ -131,13 +157,7 @@ func prepareBranchContainer(ctx context.Context, alias string, update, force boo
 		}
 	}
 	if !exists {
-		repo := reg.FindRepo(br.Repo)
-		if repo == nil {
-			return nil, "", fmt.Errorf("internal: branch %q references missing repo %q", alias, br.Repo)
-		}
-		if repo.BaseContainerName == "" {
-			return nil, "", fmt.Errorf("repo %q has no base container; recreate with `ahjo rm %s && ahjo repo add`", br.Repo, alias)
-		}
+		repo := reg.FindRepo(br.Repo) // non-nil: requireRepoBase checked
 		fmt.Printf("container %q not found; recreating from base %s...\n", containerName, repo.BaseContainerName)
 		if err := cloneFromBase(ctx, repo, br); err != nil {
 			return nil, "", err
@@ -201,6 +221,14 @@ func prepareBranchContainer(ctx context.Context, alias string, update, force boo
 		fmt.Fprintf(cobraOutErr(), "warn: could not start sshd: %v\n", err)
 	}
 
+	// Before a fresh login is written below, and before any lifecycle hook runs.
+	scrubClonedLogins(ctx, containerName)
+	// Before the lifecycle hooks, which may call a harness, and outside the
+	// lockfile section below: this can download and renew logins.
+	if err := prepareHarnesses(ctx, containerName, enabled, launch); err != nil {
+		return nil, "", err
+	}
+
 	// ahjocontainer.json's postStartCommand fires every time the container
 	// starts (not just on first creation). Re-parse on each start — one
 	// extra `incus exec ... cat` and we never have a cache to invalidate.
@@ -231,6 +259,41 @@ func prepareBranchContainer(ctx context.Context, alias string, update, force boo
 	}
 
 	return br, containerName, nil
+}
+
+// isRepoBase reports whether container is repo's default-branch container, the
+// one all its branches are copied from.
+func isRepoBase(repo *registry.Repo, container string) bool {
+	return repo != nil && repo.BaseContainerName != "" && repo.BaseContainerName == container
+}
+
+func updateBaseError(repo *registry.Repo, alias string) error {
+	repoAlias := repo.Aliases[0]
+	return fmt.Errorf("%s is the default branch of %s, and its container is the one other branches are copied from: "+
+		"--update would delete it with nothing to recreate it from, so it is refused even with --force.\n"+
+		"To refresh the code and dependencies, run `ahjo repo pull %s`. To rebuild from the current ahjo-base image, "+
+		"push your work, then run `ahjo repo rm %s` and `ahjo repo add %s`", alias, repoAlias, repoAlias, repoAlias, repo.Remote)
+}
+
+// requireRepoBase checks that br's container can be copied from its repo's
+// base: that a base is known, isn't br's own container, and exists.
+func requireRepoBase(repo *registry.Repo, br *registry.Branch) error {
+	if repo == nil {
+		return fmt.Errorf("internal: branch %q references missing repo %q", br.Aliases[0], br.Repo)
+	}
+	if repo.BaseContainerName == "" {
+		return fmt.Errorf("repo %q has no base container; recreate with `ahjo repo rm %s && ahjo repo add %s`", repo.Name, repo.Aliases[0], repo.Remote)
+	}
+	if !isRepoBase(repo, br.IncusName) {
+		exists, err := incus.ContainerExists(repo.BaseContainerName)
+		if err != nil || exists {
+			return err
+		}
+	}
+	return fmt.Errorf("container %s, which holds the default branch of %s and is what its branches are copied from, no longer exists.\n"+
+		"Re-add the repo with `ahjo repo rm %s` and `ahjo repo add %s`. If other branches still have containers, "+
+		"push their work first: `repo rm` deletes them too, and asks for --force",
+		repo.BaseContainerName, repo.Aliases[0], repo.Aliases[0], repo.Remote)
 }
 
 // loadDevcontainerSafe wraps ahjocontainer.LoadFromContainer with a warning

@@ -8,8 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/lasselaakkonen/ahjo/internal/config"
 	"github.com/lasselaakkonen/ahjo/internal/git"
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/incus"
 	"github.com/lasselaakkonen/ahjo/internal/initflow"
 	"github.com/lasselaakkonen/ahjo/internal/lima"
@@ -42,6 +45,7 @@ func Run() []Problem {
 	ps = append(ps, checkBinary("ssh-keygen", "sudo apt install openssh-client"))
 	ps = append(ps, checkAhjoDir())
 	ps = append(ps, checkOAuthToken())
+	ps = append(ps, checkHarnesses()...)
 	ps = append(ps, checkAnyGHToken())
 	ps = append(ps, checkRepoTokenForwarding()...)
 	if p, ok := checkLegacyRepoEnv(); ok {
@@ -102,6 +106,58 @@ func checkOAuthToken() Problem {
 		}
 	}
 	return Problem{Severity: OK, Title: "CLAUDE_CODE_OAUTH_TOKEN set"}
+}
+
+// checkHarnesses reports on the enabled coding agents besides Claude, which
+// has its own check. Never worse than Warn: only Claude is required.
+func checkHarnesses() []Problem {
+	c, err := config.Load()
+	if err != nil {
+		return []Problem{{Severity: Warn, Title: "could not read which coding agents are enabled", Detail: err.Error()}}
+	}
+	enabled, unknown := harness.Resolve(c.Harnesses)
+	var ps []Problem
+	for _, h := range enabled {
+		if h.ID != harness.Claude {
+			ps = append(ps, harnessProblem(h, harness.Host(h.ID), time.Now()))
+		}
+	}
+	for _, name := range unknown {
+		ps = append(ps, Problem{
+			Severity: Warn,
+			Title:    fmt.Sprintf("config.toml enables %q, which this ahjo version doesn't support", name),
+			Detail:   "it is ignored; upgrade ahjo, or remove it from `harnesses` in " + paths.ConfigPath(),
+		})
+	}
+	return ps
+}
+
+// harnessProblem maps one enabled harness's host state to a Problem.
+func harnessProblem(h harness.Harness, st harness.HostStatus, now time.Time) Problem {
+	login := "ahjo harness login " + string(h.ID)
+	switch {
+	case !st.Installed:
+		return Problem{
+			Severity: Warn,
+			Title:    h.Name + " is enabled but not installed on this host",
+			Detail:   "ahjo needs it here to log in and to renew the login",
+			Fix:      "ahjo harness enable " + string(h.ID),
+		}
+	case !st.LoggedIn:
+		return Problem{Severity: Warn, Title: h.Name + " is enabled but has no usable login", Detail: st.Detail, Fix: login}
+	case !st.ExpiresAt.IsZero() && !now.Before(st.ExpiresAt):
+		return Problem{
+			Severity: Warn,
+			Title:    h.Name + " access token expired on " + st.ExpiresAt.Local().Format("2006-01-02"),
+			Detail:   "ahjo tries to renew it the next time you attach to a container; log in again if that fails",
+			Fix:      login,
+		}
+	}
+	title := h.Name + " installed and logged in"
+	if !st.ExpiresAt.IsZero() {
+		title += ", token valid until " + st.ExpiresAt.Local().Format("2006-01-02")
+	}
+	return Problem{Severity: OK, Title: title}
 }
 
 // checkAnyGHToken surveys per-repo PATs (~/.ahjo-shared/repo-env/<slug>.env)

@@ -4,7 +4,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/lasselaakkonen/ahjo/internal/config"
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/incus"
 )
 
@@ -66,5 +69,46 @@ func TestPersistedTokenProblem(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHarnessProblem(t *testing.T) {
+	codex, _ := harness.Get(harness.Codex)
+	now := time.Now()
+	for _, c := range []struct {
+		name     string
+		st       harness.HostStatus
+		severity Severity
+		title    string
+		fix      string
+	}{
+		{"not installed", harness.HostStatus{}, Warn, "not installed", "ahjo harness enable codex"},
+		{"not logged in", harness.HostStatus{Installed: true}, Warn, "no usable login", "ahjo harness login codex"},
+		{"expired", harness.HostStatus{Installed: true, LoggedIn: true, ExpiresAt: now.Add(-time.Hour)}, Warn, "expired", "ahjo harness login codex"},
+		{"ready", harness.HostStatus{Installed: true, LoggedIn: true, ExpiresAt: now.Add(time.Hour)}, OK, "token valid until", ""},
+		{"ready, expiry unknown", harness.HostStatus{Installed: true, LoggedIn: true}, OK, "logged in", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := harnessProblem(codex, c.st, now)
+			if p.Severity != c.severity || !strings.Contains(p.Title, c.title) || p.Fix != c.fix {
+				t.Fatalf("got %+v", p)
+			}
+		})
+	}
+}
+
+// Only enabled and unknown names produce rows, so Claude-only users see no
+// change in doctor.
+func TestCheckHarnessesRows(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if ps := checkHarnesses(); len(ps) != 0 {
+		t.Fatalf("no config: got %+v", ps)
+	}
+	if err := config.SetHarness("newer-agent", true); err != nil {
+		t.Fatal(err)
+	}
+	ps := checkHarnesses()
+	if len(ps) != 1 || ps[0].Severity != Warn || !strings.Contains(ps[0].Title, "newer-agent") {
+		t.Fatalf("got %+v", ps)
 	}
 }

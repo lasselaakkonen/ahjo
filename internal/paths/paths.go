@@ -73,8 +73,16 @@ func ConfigPath() string   { return filepath.Join(AhjoDir(), ConfigFile) }
 // TUI process runs (Mac shim or in-VM), not the shared cross-host state.
 func TopSelectionPath() string { return filepath.Join(AhjoDir(), TopSelectionFile) }
 func LockPath() string         { return filepath.Join(AhjoDir(), LockFile) }
-func SSHConfigPath() string    { return filepath.Join(SharedDir(), SSHConfigFile) }
-func AliasesPath() string      { return filepath.Join(SharedDir(), AliasesFile) }
+
+// LastHarnessPath records the harness launched most recently, by any route.
+func LastHarnessPath() string { return filepath.Join(AhjoDir(), "last-harness") }
+
+// CodexRenewLockPath serializes Codex login renewal. Separate from LockPath so
+// a slow network call can't block unrelated ahjo commands.
+func CodexRenewLockPath() string { return filepath.Join(AhjoDir(), "codex-renew.lock") }
+
+func SSHConfigPath() string { return filepath.Join(SharedDir(), SSHConfigFile) }
+func AliasesPath() string   { return filepath.Join(SharedDir(), AliasesFile) }
 
 // RepoAliasesPath is the alias→repo-slug mapping. Written by the in-VM ahjo,
 // read by the Mac shim to resolve which Keychain account to read/write for a

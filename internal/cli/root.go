@@ -21,6 +21,7 @@ func NewRoot(version string) *cobra.Command {
 		newCreateCmd(),
 		newShellCmd(),
 		newClaudeCmd(),
+		newCodexCmd(),
 		newIDECmd(),
 		newSSHCmd(),
 		newExposeCmd(),
@@ -40,6 +41,7 @@ func NewRoot(version string) *cobra.Command {
 		newGCCmd(),
 		newEnvCmd(),
 		newDoctorCmd(),
+		newHarnessCmd(),
 		newNukeCmd(),
 	)
 	return root

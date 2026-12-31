@@ -1,0 +1,13 @@
+{
+  "id": "ahjo-harnesses",
+  "version": "1.0.0",
+  "name": "ahjo harnesses",
+  "description": "Installs the optional coding agents enabled in ahjo's config.toml. Claude Code is not installed here; ahjo-runtime does that.",
+  "options": {
+    "harnesses": {
+      "type": "string",
+      "default": "",
+      "description": "Comma-separated harness IDs to install, e.g. \"codex\"."
+    }
+  }
+}

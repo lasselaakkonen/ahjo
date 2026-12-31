@@ -184,6 +184,14 @@ step_doctor() {
 	printf '%s\n' "$out" | grep -qF "ahjo-base image present" ||
 		fail "ahjo doctor did not confirm the ahjo-base image (incus image-alias check)" "$out"
 	pass "ahjo doctor ran its incus-backed checks (incus binary + ahjo-base image)"
+
+	# Read-only: enabling a harness would install software on the operator's host.
+	ahjo harness list | grep -qE "^claude .* yes " ||
+		fail "ahjo harness list does not show claude as enabled"
+	if ahjo harness disable claude >/dev/null 2>&1; then
+		fail "ahjo harness disable claude succeeded; claude must stay enabled"
+	fi
+	pass "ahjo harness list works and claude can't be disabled"
 }
 
 # 3.2 gc — stale-branch reporting. Driver coverage for `ahjo gc`. The default
@@ -377,6 +385,70 @@ step_ls_top() {
 	operator_check "did the \`ahjo top\` TUI render and quit cleanly on q"
 }
 
+# Codex login passing, checked around step_shell's attach with a made-up login.
+#
+# Linux only: it needs the throwaway HOME for config.toml, and the macOS shim
+# doesn't relay CODEX_HOME into the VM. A stub `codex` in the sandbox container
+# stops ahjo from downloading the real one. The fake token has 9 days left, so
+# ahjo doesn't try to renew it and never runs the host's codex either.
+E2E_CODEX_HOME=""
+E2E_CODEX_TOKEN=""
+E2E_AHJO_CONFIG_BACKUP=""
+
+b64url() { base64 | tr '+/' '-_' | tr -d '=\n'; }
+
+codex_login_setup() {
+	if [ -z "$AHJO_E2E_ISOLATED_HOME" ] || [ "$HOME" != "$AHJO_E2E_ISOLATED_HOME" ]; then
+		note "skipping the Codex login check (needs the isolated HOME, Linux only)"
+		return 0
+	fi
+	E2E_CODEX_HOME="$(mktemp -d "$HOME/codex-e2e.XXXXXX")"
+	E2E_CODEX_TOKEN="$(printf '{"alg":"none"}' | b64url).$(printf '{"exp":%d}' "$(($(date +%s) + 9 * 86400))" | b64url).fake"
+	(
+		umask 077
+		printf '{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"%s","refresh_token":"e2e-fake-refresh","account_id":"e2e"}}\n' \
+			"$E2E_CODEX_TOKEN" >"$E2E_CODEX_HOME/auth.json"
+	)
+	cexec "$BRANCH_CONTAINER" sh -c 'printf "#!/bin/sh\nexit 0\n" >/usr/local/bin/codex && chmod 0755 /usr/local/bin/codex'
+
+	# Written directly: `ahjo harness enable` would install Codex on this host.
+	local cfg="$HOME/.ahjo/config.toml"
+	if [ -e "$cfg" ]; then
+		E2E_AHJO_CONFIG_BACKUP="$E2E_CODEX_HOME/config.toml.orig"
+		cp -p "$cfg" "$E2E_AHJO_CONFIG_BACKUP"
+		sed -i '/^harnesses *=/d' "$cfg"
+		sed -i '1i harnesses = ["claude", "codex"]' "$cfg"
+	else
+		printf 'harnesses = ["claude", "codex"]\n' >"$cfg"
+	fi
+	export CODEX_HOME="$E2E_CODEX_HOME"
+}
+
+codex_login_assert() {
+	[ -n "$E2E_CODEX_HOME" ] || return 0
+	# Restore first, so a failed assertion can't affect later steps.
+	unset CODEX_HOME
+	if [ -n "$E2E_AHJO_CONFIG_BACKUP" ]; then
+		cp -p "$E2E_AHJO_CONFIG_BACKUP" "$HOME/.ahjo/config.toml"
+	else
+		rm -f "$HOME/.ahjo/config.toml"
+	fi
+	rm -rf "$E2E_CODEX_HOME"
+
+	local f=/home/ubuntu/.codex/auth.json got meta
+	got="$(cexec "$BRANCH_CONTAINER" cat "$f")" || fail "attach did not put a Codex login in the container"
+	printf '%s' "$got" | jq -e --arg t "$E2E_CODEX_TOKEN" \
+		'.tokens.access_token == $t and .tokens.refresh_token == ""' >/dev/null ||
+		fail "the container's Codex login lacks the host's access token or an empty refresh_token" "$got"
+	if printf '%s' "$got" | grep -qF e2e-fake-refresh; then
+		fail "the host's refresh token reached the container" "$got"
+	fi
+	meta="$(cexec "$BRANCH_CONTAINER" stat -c '%U %a' "$f")"
+	[ "$meta" = "ubuntu 600" ] || fail "Codex login has owner/mode '$meta', expected 'ubuntu 600'"
+	cexec "$BRANCH_CONTAINER" rm -f "$f" /usr/local/bin/codex
+	pass "attach passed the Codex login without its refresh token (ubuntu, 0600)"
+}
+
 # 8. shell — interactive attach. Operator corroborates the attach + env
 #    forwarding (GH_TOKEN is injected into the attach only); the harness
 #    separately asserts it is still absent from container config.
@@ -390,7 +462,9 @@ Inside the shell, please run:
     exit
 EOF
 	prompt_enter "next: \`ahjo shell $BRANCH_ALIAS\`"
+	codex_login_setup
 	ahjo shell "$BRANCH_ALIAS" || true
+	codex_login_assert
 	operator_check "did the shell attach as ubuntu in /repo, with CLAUDE_CODE_OAUTH_TOKEN and GH_TOKEN set"
 	# Both CLAUDE_CODE_OAUTH_TOKEN and GH_TOKEN are attach-only env. The attach
 	# must not have written the PAT back into container config.
