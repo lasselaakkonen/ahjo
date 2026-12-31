@@ -3,6 +3,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -43,6 +44,10 @@ type Config struct {
 	// that file is controlled by the untrusted repo and could otherwise punch
 	// holes in the firewall. Changes only take effect on the next `ahjo update`.
 	Network NetworkConfig `toml:"network"`
+	// Harnesses lists the enabled coding agents by harness.ID, e.g.
+	// ["claude", "codex"]. Resolve it with harness.Resolve: Claude is always
+	// enabled, and an absent list means Claude only. In-VM/host side only.
+	Harnesses []string `toml:"harnesses,omitempty"`
 }
 
 // NetworkConfig is the [network] section of config.toml.
@@ -161,18 +166,26 @@ func Load() (*Config, error) {
 
 // Save writes c atomically to ~/.ahjo/config.toml (tempfile + rename).
 func (c *Config) Save() error {
+	c.Version = Version
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
+		return fmt.Errorf("encode config: %w", err)
+	}
+	return writeConfig(buf.Bytes())
+}
+
+func writeConfig(b []byte) error {
 	if err := paths.EnsureSkeleton(); err != nil {
 		return err
 	}
-	c.Version = Version
 	tmp, err := os.CreateTemp(paths.AhjoDir(), "config-*.toml.tmp")
 	if err != nil {
 		return fmt.Errorf("tempfile: %w", err)
 	}
 	defer os.Remove(tmp.Name())
-	if err := toml.NewEncoder(tmp).Encode(c); err != nil {
+	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
-		return fmt.Errorf("encode config: %w", err)
+		return fmt.Errorf("write config: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return err

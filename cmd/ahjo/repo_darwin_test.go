@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/paths"
 )
 
@@ -342,6 +343,7 @@ func TestInterceptRepoSubcommand_UnknownAliasPassesThrough(t *testing.T) {
 		{"create", "myrepo", "x"},
 		{"shell", "o/r@feat"},
 		{"claude", "o/r@feat"},
+		{"codex", "o/r@feat"},
 		{"repo", "pull"},
 	}
 	for _, args := range cases {
@@ -355,6 +357,25 @@ func TestInterceptRepoSubcommand_UnknownAliasPassesThrough(t *testing.T) {
 			}
 			if !reflect.DeepEqual(newArgs, args) {
 				t.Fatalf("args = %v, want unchanged %v", newArgs, args)
+			}
+		})
+	}
+}
+
+// Every harness command must relay the PAT like shell does, including ones
+// added to the registry later.
+func TestInterceptRepoSubcommand_HarnessesRelayToken(t *testing.T) {
+	cmds := []string{"shell"}
+	for _, h := range harness.All() {
+		cmds = append(cmds, string(h.ID))
+	}
+	for _, c := range cmds {
+		t.Run(c, func(t *testing.T) {
+			isolateShim(t, map[string]string{"o/r": "o-r"},
+				func(slug, key string) (string, bool, error) { return "tok", slug == "o-r", nil })
+			_, env, err := interceptRepoSubcommand([]string{c, "--container-config", "node", "o/r@feat"})
+			if err != nil || !reflect.DeepEqual(env, []string{"GH_TOKEN=tok"}) {
+				t.Fatalf("env = %v, err = %v; want injected token", env, err)
 			}
 		})
 	}

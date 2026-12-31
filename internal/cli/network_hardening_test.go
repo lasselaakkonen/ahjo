@@ -396,13 +396,13 @@ func TestNetworkHardeningStepWiring(t *testing.T) {
 	hardening := networkHardeningStep().Title
 
 	var initTitles []string
-	for _, s := range vmInitSteps(context.Background(), true) {
+	for _, s := range vmInitSteps(context.Background(), vmInitOptions{yes: true}) {
 		initTitles = append(initTitles, s.Title)
 	}
 	join := stepIndex(initTitles, "Join incus-admin group")
 	h := stepIndex(initTitles, hardening)
 	build := stepIndex(initTitles, "Build ahjo-base image")
-	if join < 0 || h < 0 || build < 0 || h != join+1 || build != h+1 {
+	if join < 0 || h < 0 || build < 0 || h != join+1 || build < h {
 		t.Fatalf("init order: join=%d hardening=%d build=%d in %q", join, h, build, initTitles)
 	}
 

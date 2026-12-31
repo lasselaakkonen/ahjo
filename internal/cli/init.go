@@ -14,7 +14,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/lasselaakkonen/ahjo/internal/config"
 	"github.com/lasselaakkonen/ahjo/internal/devcontainer"
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/idmap"
 	"github.com/lasselaakkonen/ahjo/internal/incus"
 	"github.com/lasselaakkonen/ahjo/internal/initflow"
@@ -38,9 +40,10 @@ Done. Try:
 
 func newInitCmd() *cobra.Command {
 	var yes bool
+	var harnesses string
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "One-time setup: Incus, ahjo-base image (devcontainer Feature pipeline), ~/.ahjo/ skeleton, claude setup-token",
+		Short: "One-time setup: Incus, coding agents, ahjo-base image (devcontainer Feature pipeline), ~/.ahjo/ skeleton, claude setup-token",
 		Long: `init walks through the verified bring-up sequence step by step:
 
   1. Zabbly apt signing key + sources list
@@ -52,12 +55,21 @@ func newInitCmd() *cobra.Command {
      and MAC/IPv4 filtering on the default profile's eth0 (no sibling
      traffic). Opt-in private ranges: [network] allow_cidrs in
      ~/.ahjo/config.toml
-  6. ahjo-base image: pull images:ubuntu/24.04, launch a transient
+  6. choose coding agents: Claude Code is always enabled; ahjo asks about
+     the others it supports. This is asked on a terminal even with -y
+  7. ahjo-base image: pull images:ubuntu/24.04, launch a transient
      container, apply the embedded ahjo-runtime devcontainer Feature,
-     publish as ahjo-base
-  7. create ~/.ahjo/ skeleton
-  8. install Claude Code if missing (curl -fsSL https://claude.ai/install.sh | bash — Anthropic's native installer, auto-updating)
-  9. claude setup-token (saves token to ~/.ahjo/.env)
+     add the chosen agents, publish as ahjo-base
+  8. create ~/.ahjo/ skeleton
+  9. install Claude Code if missing (curl -fsSL https://claude.ai/install.sh | bash — Anthropic's native installer, auto-updating)
+ 10. claude setup-token (saves token to ~/.ahjo/.env)
+ 11. mark Claude's onboarding complete in ~/.claude.json
+ 12. install and log in to the other chosen agents on this host. A failure
+     here does not stop init; retry with 'ahjo harness login <id>'
+
+For unattended setup, --harnesses codex enables Codex without asking and
+--harnesses none adds nothing. Neither disables an agent that is already
+enabled; use 'ahjo harness disable <id>' for that. Logging in needs a terminal.
 
 Each step detects whether it's already done and skips, so re-runs are safe.
 The flow runs end-to-end in a single invocation.
@@ -71,8 +83,16 @@ the init pipeline.`,
 			if !insideLinuxVM() {
 				return fmt.Errorf("the in-VM phase of `ahjo init` only runs on Linux; on macOS the same `ahjo init` first brings up the Lima VM and tells you to enter it before re-running")
 			}
+			opts := vmInitOptions{yes: yes, hasHarnesses: cmd.Flags().Changed("harnesses")}
+			if opts.hasHarnesses {
+				ids, err := config.ParseHarnesses(harnesses, harnessIDs())
+				if err != nil {
+					return err
+				}
+				opts.harnesses = ids
+			}
 			r := initflow.Runner{Yes: yes, In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
-			if err := r.Execute(vmInitSteps(cmd.Context(), yes)); err != nil {
+			if err := r.Execute(vmInitSteps(cmd.Context(), opts)); err != nil {
 				return err
 			}
 			// If reExecUnderSg fired during this run, the invoking shell is
@@ -96,6 +116,7 @@ the init pipeline.`,
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "skip per-step confirmation prompts")
+	cmd.Flags().StringVar(&harnesses, "harnesses", "", "coding agents to enable without asking: a comma-separated list of "+strings.Join(harnessIDs(), ", ")+", or none")
 	return cmd
 }
 
@@ -104,8 +125,35 @@ func insideLinuxVM() bool {
 	return runtimeIsLinux()
 }
 
-func vmInitSteps(ctx context.Context, yes bool) []initflow.Step {
+type vmInitOptions struct {
+	yes          bool
+	harnesses    []string // validated --harnesses value
+	hasHarnesses bool     // --harnesses was given; tells "none" from absent
+}
+
+// reExecArgs are the arguments for re-running this same init in a new process.
+func (o vmInitOptions) reExecArgs() string {
+	args := "init"
+	if o.yes {
+		args += " -y"
+	}
+	if o.hasHarnesses {
+		value := "none"
+		if len(o.harnesses) > 0 {
+			value = strings.Join(o.harnesses, ",")
+		}
+		args += " --harnesses " + shellQuote(value)
+	}
+	return args
+}
+
+func vmInitSteps(ctx context.Context, opts vmInitOptions) []initflow.Step {
 	username := currentUsername()
+	harnesses := newHarnessSetup(ctx)
+	var selected []harness.ID
+	for _, id := range opts.harnesses {
+		selected = append(selected, harness.ID(id))
+	}
 	steps := []initflow.Step{
 		{
 			Title: "Install Zabbly apt signing key",
@@ -205,12 +253,12 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
 				return false, "", nil
 			},
 			Note: "after usermod ahjo re-execs itself under `sg incus-admin` so the rest of init picks up the new group without re-shelling",
-			Show: fmt.Sprintf("sudo usermod -aG incus-admin %s\nexec sg incus-admin -c \"ahjo init -y\"", username),
+			Show: fmt.Sprintf("sudo usermod -aG incus-admin %s\nexec sg incus-admin -c \"ahjo %s\"", username, opts.reExecArgs()),
 			Action: func(out io.Writer) error {
 				if err := initflow.RunShell(out, "", "sudo", "usermod", "-aG", "incus-admin", username); err != nil {
 					return err
 				}
-				return reExecUnderSg(out, yes)
+				return reExecUnderSg(out, opts)
 			},
 		},
 	}
@@ -219,6 +267,8 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
 		// sg re-exec'd process) and before the ahjo-base build, so the
 		// build already runs under the network policy.
 		networkHardeningStep(),
+		// Before the build, so a fresh image contains the chosen agents.
+		harnesses.chooseStep(selected, opts.hasHarnesses),
 		{
 			Title: "Build ahjo-base image via the devcontainer Feature pipeline (~5 min on first run)",
 			Skip: func() (bool, string, error) {
@@ -237,6 +287,7 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
 				"apply ghcr.io/devcontainers/features/{common-utils,git,github-cli}\n" +
 				"apply embedded ahjo-runtime (sshd + ahjo-claude-prepare + claude)\n" +
 				"apply embedded ahjo-default-dev-tools (rg, fd, eza, yq, ast-grep, httpie, make, rtk)\n" +
+				"install the other enabled coding agents\n" +
 				"incus publish ahjo-build-<rand> --alias " + devcontainer.AhjoBaseAlias + "\n" +
 				"incus delete ahjo-build-<rand>",
 			Action: func(out io.Writer) error {
@@ -287,33 +338,9 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
 				}
 				return false, "", nil
 			},
-			Note: "interactive: claude prints a URL — open it in your Mac browser, complete the flow, paste the code back. claude then prints a sk-ant-oat01-… token; ahjo asks you to paste that token once more so it can save it to ~/.ahjo/.env (mode 0600). The saved token is what ahjo forwards into every container.",
-			Show: "bash -lc 'claude setup-token'",
-			Action: func(out io.Writer) error {
-				if !claudeOnPath() {
-					return fmt.Errorf("claude CLI not on PATH inside the VM (the install step should have handled this — re-run `ahjo init`)")
-				}
-				if err := initflow.RunShell(out, "", "bash", "-lc", "claude setup-token"); err != nil {
-					return fmt.Errorf("claude setup-token: %w", err)
-				}
-				// Masked on a TTY (ttysecret), plain line read otherwise. The
-				// token never echoes and never appears in an error.
-				tok, err := readSecret(os.Stdin, out, cobraOutErr(), "\nPaste the sk-ant-oat01-… token printed above: ")
-				if err != nil {
-					return fmt.Errorf("read token: %w", err)
-				}
-				if tok == "" {
-					return fmt.Errorf("no token entered")
-				}
-				if !strings.HasPrefix(tok, "sk-ant-oat01-") {
-					return fmt.Errorf("token must start with sk-ant-oat01-")
-				}
-				if err := tokenstore.SetToken(tok); err != nil {
-					return fmt.Errorf("save token: %w", err)
-				}
-				fmt.Fprintln(out, "  → saved to "+tokenstore.Path())
-				return nil
-			},
+			Note:   "interactive: claude prints a URL — open it in your Mac browser, complete the flow, paste the code back. claude then prints a sk-ant-oat01-… token; ahjo asks you to paste that token once more so it can save it to ~/.ahjo/.env (mode 0600). The saved token is what ahjo forwards into every container.",
+			Show:   "bash -lc 'claude setup-token'",
+			Action: claudeSetupToken,
 		},
 		{
 			Title: "Mark Claude onboarding complete in ~/.claude.json",
@@ -346,7 +373,35 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
 			},
 		},
 	}...)
-	return steps
+	// Last, so trouble with an optional agent can't get in Claude's way.
+	return append(steps, harnesses.setupSteps()...)
+}
+
+// claudeSetupToken runs `claude setup-token` and saves the token it prints.
+func claudeSetupToken(out io.Writer) error {
+	if !claudeOnPath() {
+		return fmt.Errorf("claude CLI not on PATH inside the VM (the install step should have handled this — re-run `ahjo init`)")
+	}
+	if err := initflow.RunShell(out, "", "bash", "-lc", "claude setup-token"); err != nil {
+		return fmt.Errorf("claude setup-token: %w", err)
+	}
+	// Masked on a TTY (ttysecret), plain line read otherwise. The
+	// token never echoes and never appears in an error.
+	tok, err := readSecret(os.Stdin, out, cobraOutErr(), "\nPaste the sk-ant-oat01-… token printed above: ")
+	if err != nil {
+		return fmt.Errorf("read token: %w", err)
+	}
+	if tok == "" {
+		return fmt.Errorf("no token entered")
+	}
+	if !strings.HasPrefix(tok, "sk-ant-oat01-") {
+		return fmt.Errorf("token must start with sk-ant-oat01-")
+	}
+	if err := tokenstore.SetToken(tok); err != nil {
+		return fmt.Errorf("save token: %w", err)
+	}
+	fmt.Fprintln(out, "  → saved to "+tokenstore.Path())
+	return nil
 }
 
 // subuidGrantStep ensures /etc/subuid + /etc/subgid grant the Incus daemon
@@ -503,14 +558,14 @@ func mergeClaudeOnboardingMarker(path string) error {
 	return os.WriteFile(path, out, 0o600)
 }
 
-// reExecUnderSg replaces the current process with `sg incus-admin -c "<self> init [-y]"`
+// reExecUnderSg replaces the current process with `sg incus-admin -c "<self> init …"`
 // so the new group membership granted by usermod takes effect without a
 // re-shell. On success this never returns.
 //
 // Sets AHJO_REEXEC_SG=1 in the re-exec'd env so the post-init hint at the
 // end of RunE can detect "the invoking shell still lacks incus-admin" and
 // tell the user to reshell. See the hint block in newInitCmd's RunE.
-func reExecUnderSg(out io.Writer, yes bool) error {
+func reExecUnderSg(out io.Writer, opts vmInitOptions) error {
 	fmt.Fprintln(out, "  → re-exec under `sg incus-admin` so the rest of init runs with the new group")
 	sg, err := exec.LookPath("sg")
 	if err != nil {
@@ -520,10 +575,7 @@ func reExecUnderSg(out io.Writer, yes bool) error {
 	if err != nil {
 		return fmt.Errorf("os.Executable: %w", err)
 	}
-	cmd := shellQuote(self) + " init"
-	if yes {
-		cmd += " -y"
-	}
+	cmd := shellQuote(self) + " " + opts.reExecArgs()
 	argv := []string{"sg", "incus-admin", "-c", cmd}
 	env := append(os.Environ(), "AHJO_REEXEC_SG=1")
 	return syscall.Exec(sg, argv, env)

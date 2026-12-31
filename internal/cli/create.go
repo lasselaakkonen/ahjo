@@ -98,6 +98,7 @@ func runCreate(ctx context.Context, repoAlias, branch, base, asAlias string, noF
 	if err := incus.WaitReady(ctx, containerName, 30*time.Second); err != nil {
 		return err
 	}
+	scrubClonedLogins(ctx, containerName)
 	// Forward the ssh-agent only when the repo actually needs it: an HTTPS+PAT
 	// origin authenticates git via the token, so the agent would be pure attack
 	// surface. cloneFromBase already stripped the device inherited from the
@@ -260,6 +261,12 @@ func createReserveBranch(cfg *config.Config, repoAlias, branch, asAlias string) 
 // Reused by shell.go's --update / missing-container path.
 func cloneFromBase(ctx context.Context, repo *registry.Repo, br *registry.Branch) error {
 	containerName := br.IncusName
+
+	// The base may hold a login ahjo passed in; scrubClonedLogins removes the
+	// clone's copy after its first start.
+	if err := markClonedLogins(containerName); err != nil {
+		return err
+	}
 
 	// btrfs `incus copy` requires the source stopped. Tolerant: if it's
 	// already running, stop it; cli/repo.go stops it after warm install,

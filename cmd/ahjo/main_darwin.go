@@ -24,7 +24,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lasselaakkonen/ahjo/internal/config"
 	"github.com/lasselaakkonen/ahjo/internal/git"
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/initflow"
 	"github.com/lasselaakkonen/ahjo/internal/lima"
 	"github.com/lasselaakkonen/ahjo/internal/paste"
@@ -54,7 +56,12 @@ func main() {
 		return
 	case "init":
 		yes := hasFlag(args[1:], "-y", "--yes")
-		if err := runMacInit(yes); err != nil {
+		harnesses, err := parseInitHarnesses(args[1:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ahjo:", err)
+			os.Exit(1)
+		}
+		if err := runMacInit(yes, harnesses); err != nil {
 			fmt.Fprintln(os.Stderr, "ahjo:", err)
 			os.Exit(1)
 		}
@@ -301,15 +308,50 @@ func printUsage() {
 	fmt.Printf(`ahjo — sandboxed Claude Code branches on Incus, via the %q Lima VM.
 
 Usage:
-  ahjo init [--yes]              one-time setup, host + VM, end-to-end
+  ahjo init [--yes] [--harnesses <list>|none]
+                                 one-time setup, host + VM, end-to-end; --harnesses
+                                 enables extra coding agents (e.g. codex) without asking
   ahjo update [--yes]            push the current ahjo binary into the VM, then refresh
-                                 claude + the ahjo-base image (devcontainer Feature
-                                 pipeline) inside the VM
+                                 the coding agents + the ahjo-base image (devcontainer
+                                 Feature pipeline) inside the VM
   ahjo nuke [--yes]              tear down the VM + cache; keep ~/.ahjo configs
   ahjo ssh <alias>               ssh into a branch by alias (resolves Mac-side via the generated config)
   ahjo ide <alias>               open an SSH-capable IDE on a branch (detected + launched Mac-side)
   ahjo <subcommand> [args...]    relayed into the VM and run there
 `, vmName)
+}
+
+// parseInitHarnesses returns the --harnesses value for the in-VM init, or ""
+// when the flag is absent. Validated here so a typo fails before the VM is
+// created rather than minutes later. As in cobra, the last flag wins.
+func parseInitHarnesses(args []string) (string, error) {
+	value, found := "", false
+	for i := 0; i < len(args); i++ {
+		if v, ok := strings.CutPrefix(args[i], "--harnesses="); ok {
+			value, found = v, true
+		} else if args[i] == "--harnesses" {
+			if i+1 == len(args) {
+				return "", fmt.Errorf("--harnesses needs a value")
+			}
+			i++
+			value, found = args[i], true
+		}
+	}
+	if !found {
+		return "", nil
+	}
+	var known []string
+	for _, h := range harness.All() {
+		known = append(known, string(h.ID))
+	}
+	ids, err := config.ParseHarnesses(value, known)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) == 0 {
+		return "none", nil
+	}
+	return strings.Join(ids, ","), nil
 }
 
 func hasFlag(args []string, flags ...string) bool {
@@ -485,17 +527,17 @@ func lookupAlias(path, alias string) (string, error) {
 
 // runMacInit drives the full host+VM setup. Each step detects its own
 // completion so re-runs are idempotent.
-func runMacInit(yes bool) error {
+func runMacInit(yes bool, harnesses string) error {
 	if _, err := exec.LookPath("brew"); err != nil {
 		return fmt.Errorf("homebrew is required to install Lima — install it from https://brew.sh and re-run `ahjo init`")
 	}
 	r := initflow.Runner{Yes: yes, In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
-	return r.Execute(macInitSteps(yes))
+	return r.Execute(macInitSteps(yes, harnesses))
 }
 
 // runMacUpdate is the macOS half of `ahjo update`: refresh the in-VM ahjo
 // binary (skipping the push if the VM already runs the same tagged version),
-// then relay `ahjo update` into the VM so it refreshes claude + the
+// then relay `ahjo update` into the VM so it refreshes the coding agents + the
 // ahjo-base image via the devcontainer Feature pipeline.
 func runMacUpdate(yes bool) error {
 	if _, err := exec.LookPath("limactl"); err != nil {
@@ -510,7 +552,7 @@ func runMacUpdate(yes bool) error {
 
 // macUpdateSteps reuses init's "Ensure VM running" + binary-resolve +
 // binary-install steps, then relays `ahjo update -y` into the VM so the
-// in-VM stack (claude + ahjo-base image) gets refreshed.
+// in-VM stack (coding agents + ahjo-base image) gets refreshed.
 func macUpdateSteps() []initflow.Step {
 	var linuxBin string
 
@@ -585,10 +627,10 @@ func macUpdateSteps() []initflow.Step {
 		},
 		{
 			// The in-VM `ahjo update` step prints its own Post message
-			// describing the next step (`ahjo shell <alias> --update`),
+			// describing which repos use the new image,
 			// and that output bubbles up through limactl. We deliberately
 			// don't add another Post here so the user sees it only once.
-			Title: "Refresh in-VM stack (claude + ahjo-base via the devcontainer Feature pipeline)",
+			Title: "Refresh in-VM stack (coding agents + ahjo-base via the devcontainer Feature pipeline)",
 			Show:  fmt.Sprintf("limactl shell %s ahjo update -y", vmName),
 			Action: func(out io.Writer) error {
 				argv := []string{"limactl", "shell", vmName, "ahjo", "update", "-y"}
@@ -608,7 +650,11 @@ func macUpdateSteps() []initflow.Step {
 	}
 }
 
-func macInitSteps(yes bool) []initflow.Step {
+func macInitSteps(yes bool, harnesses string) []initflow.Step {
+	vmInit := []string{"limactl", "shell", vmName, "ahjo", "init", "-y"}
+	if harnesses != "" {
+		vmInit = append(vmInit, "--harnesses", harnesses)
+	}
 	// linuxBin is resolved by the "Resolve" step and consumed by the "Install
 	// into VM" step. Captured by closure across steps.
 	var linuxBin string
@@ -729,13 +775,12 @@ func macInitSteps(yes bool) []initflow.Step {
 			},
 		},
 		{
-			Title:     "Run in-VM bring-up (Incus + ahjo-base via the devcontainer Feature pipeline + claude setup-token)",
+			Title:     "Run in-VM bring-up (Incus + coding agents + ahjo-base via the devcontainer Feature pipeline + claude setup-token)",
 			NoConfirm: true, // operates inside the ahjo VM; the claude setup-token flow is interactive on its own
-			Note:      "interactive only for claude setup-token: it prints a URL — open it in this Mac's browser, complete the flow, paste the code back, then paste the resulting sk-ant-oat01-… token when ahjo asks. After usermod the in-VM init re-execs itself under `sg incus-admin` so everything runs end-to-end in a single call.",
-			Show:      fmt.Sprintf("limactl shell %s ahjo init -y", vmName),
+			Note:      "interactive for choosing and logging in to coding agents (preset the choice with --harnesses) and for claude setup-token. The latter prints a URL — open it in this Mac's browser, complete the flow, paste the code back, then paste the resulting sk-ant-oat01-… token when ahjo asks. After usermod the in-VM init re-execs itself under `sg incus-admin` so everything runs end-to-end in a single call.",
+			Show:      strings.Join(vmInit, " "),
 			Action: func(out io.Writer) error {
-				argv := []string{"limactl", "shell", vmName, "ahjo", "init", "-y"}
-				if err := initflow.RunShellEnv(out, lima.Env(), "", argv...); err != nil {
+				if err := initflow.RunShellEnv(out, lima.Env(), "", vmInit...); err != nil {
 					return err
 				}
 				// In-VM init added the user to incus-admin. Close the lima ssh

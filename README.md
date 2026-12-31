@@ -53,6 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/lasselaakkonen/ahjo/master/install.
 
 # Checks prerequisites are installed
 # On macOS: Sets up Lima and creates 'ahjo' VM
+# Asks which coding agents to use besides Claude Code
 ahjo init
 
 # Validate installation
@@ -114,7 +115,9 @@ ahjo
 
 1. Add repo
 2. Add container
-3. Press `a` to open your agent, only one available for now is Claude Code
+3. Press `a` to open Claude Code
+
+To run Codex as well, see [Coding agents in containers](docs/HARNESSES.md).
 
 #### 4. Edit code with VS Code / Cursor / etc
 
@@ -142,6 +145,7 @@ Or similarly from TUI.
   - [common-utils](https://github.com/devcontainers/features/tree/main/src/common-utils) devcontainer Feature (provides `jq`, `curl`, `unzip`, `gnupg`, `ca-certificates`, UID-1000 `ubuntu` user with sudo, en_US locale, and a bunch of other base CLI utilities)
   - [git](https://github.com/devcontainers/features/tree/main/src/git) devcontainer Feature (provides `git`)
   - [github-cli](https://github.com/devcontainers/features/tree/main/src/github-cli) devcontainer Feature (provides `gh`)
+  - the other coding agents you enabled (see [Coding agents in containers](docs/HARNESSES.md))
   - `claude`, plus sshd-as-a-service and the `ahjo-mirror` watcher from [install.sh](internal/ahjoruntime/feature/install.sh)
   - `rg`, `fd`, `eza`, `httpie`, `make`, `yq`, `ast-grep`, `rtk` from [install.sh](internal/ahjodevtools/feature/install.sh)
 
@@ -463,8 +467,8 @@ sudo ln -sf "$PWD/ahjo" /usr/local/bin/ahjo
 
 | Command | What it does |
 | --- | --- |
-| `ahjo init [-y]` | One-time setup. Mac: Lima + VM, then drop `ahjo-linux-<arch>` into the VM and relay the in-VM bring-up. In VM (or directly on Linux): Incus + `ahjo-base` image (built from `images:ubuntu/24.04` by applying the embedded `ahjo-runtime` devcontainer Feature) + `~/.ahjo/` skeleton. Resumable. |
-| `ahjo update [-y]` | Refresh in-place. Mac: push the current `ahjo-linux-<arch>` into the VM (no-op if the version already matches). VM: rebuild the `ahjo-base` image by force-replaying the `ahjo-runtime` Feature on top of the local `ahjo-osbase` mirror of upstream Ubuntu. Run after editing the host binary or the embedded Feature. |
+| `ahjo init [-y] [--harnesses <list>\|none]` | One-time setup. Mac: Lima + VM, then drop `ahjo-linux-<arch>` into the VM and relay the in-VM bring-up. In VM (or directly on Linux): Incus + `ahjo-base` image (built from `images:ubuntu/24.04` by applying the embedded `ahjo-runtime` devcontainer Feature) + `~/.ahjo/` skeleton. Asks which coding agents to use besides Claude Code, installs them on the host and logs in; on a terminal it asks even with `-y`. `--harnesses codex` enables Codex without asking, `--harnesses none` enables nothing new. Resumable. |
+| `ahjo update [-y]` | Refresh in-place. Mac: push the current `ahjo-linux-<arch>` into the VM (no-op if the version already matches). VM: refresh the enabled coding agents, then rebuild the `ahjo-base` image, including those agents, by force-replaying the `ahjo-runtime` Feature on top of the local `ahjo-osbase` mirror of upstream Ubuntu. Run after editing the host binary or the embedded Feature. |
 | `ahjo doctor` | Read-only host check. Reports anything `init` would fix. |
 | `ahjo repo add <git-url> [--as <alias>] [--default-base <branch>] [--container-config <stack\|path>] [--allow-nesting] [--allow-nested-incus] [-y]` | Register a repo: clone it at `/repo` inside a fresh `ahjo-base` container (the COW source for every branch container) and warm-install dependencies. Auto alias is `<owner>/<repo>` from the URL; `--as` adds a second alias. On collision (e.g. github vs gitlab `acme/api`), ahjo suffixes `-2`/`-3`/… `--container-config` picks a bundled stack (`node`/`python`/`go`/`rust`), a repo-local `.ahjo/<name>.json`, or a host path; `-y` skips the GitHub PAT prompt (set one later with `ahjo repo set-token`). If the repo's config requests `forward_env` names beyond the global list, ahjo asks `[y/N]` per name before running any repo-controlled code; `-y` and non-TTY stdin approve nothing. `--allow-nesting` pre-approves `security.nesting` for Features that request it (e.g. `ahjo/docker`); `--allow-nested-incus` pre-approves `customizations.ahjo.nested_incus` (unbound host loop devices + nesting). Without them ahjo prompts on a terminal and fails non-interactively; `-y` approves neither. |
 | `ahjo repo ls` | List registered repos with their aliases. |
@@ -474,8 +478,10 @@ sudo ln -sf "$PWD/ahjo" /usr/local/bin/ahjo
 | `ahjo repo pull <repo-alias>` | `git pull --ff-only` in the repo's default-branch container (the COW source new branches clone from). Starts the container if stopped, pulls fast-forward only, and leaves it running so the next `ahjo create` COWs from a base in sync with origin. |
 | `ahjo env set KEY [VALUE]` / `get` / `unset` / `list [--show]` | Read/write `~/.ahjo/.env`. Keys listed in `forward_env` (default: `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`) are forwarded into every container. The file is read on demand and never exported into ahjo's own process environment. Omit `VALUE` to prompt with hidden input. Per-repo `.env` (via `repo set-token`) takes precedence over the global file. |
 | `ahjo create <repo-alias> <branch> [--as <alias>] [--base <ref>] [--no-fetch]` | Create a COW branch container by copying the repo's default container (`incus copy`) and checking out `<branch>` inside it. Auto alias is `<repo-primary-alias>@<branch>`; `--as` adds a second alias. Idempotent. |
-| `ahjo shell <alias> [--update] [--force]` | Start the container if needed, wire SSH proxy + sshd, attach an interactive bash via `incus exec --force-interactive` as the in-container `ubuntu` user. `--update` shuts down and deletes the existing container first so the next attach builds a fresh one from the current `ahjo-base` image; the host keys, registry entry, and ssh port are preserved. `--force` (with `--update`) skips the `/repo` cleanliness check and recreates even when uncommitted/unpushed work is present. |
+| `ahjo shell <alias> [--update] [--force]` | Start the container if needed, wire SSH proxy + sshd, attach an interactive bash via `incus exec --force-interactive` as the in-container `ubuntu` user. `--update` shuts down and deletes the existing container first so the next attach builds a fresh one from the repo's base container (not for the default branch, which is that container); the host keys, registry entry, and ssh port are preserved. `--force` (with `--update`) skips the `/repo` cleanliness check and recreates even when uncommitted/unpushed work is present. |
 | `ahjo claude <alias> [--update] [--force] [--container-config <stack\|path>]` | Same prep as `ahjo shell`, but launches `claude` inside the container instead of dropping to a shell. `--update`/`--force` behave as for `ahjo shell`; `--container-config` resolves the stack the same way as `ahjo repo add` on first launch. |
+| `ahjo codex <alias> [--update] [--force] [--container-config <stack\|path>]` | Same as `ahjo claude`, but launches Codex. Needs `ahjo harness enable codex` first. |
+| `ahjo harness list` / `enable <id>` / `login <id>` / `disable <id>` | Choose which coding agents containers get. You log in once on the host, and ahjo passes the login to every repo's containers. Claude Code can't be disabled. See [docs/HARNESSES.md](docs/HARNESSES.md). |
 | `ahjo ide <alias>` | Open an SSH-capable IDE on the branch container. Detects the IDEs installed on the host (Cursor, VS Code, VS Code Insiders, Windsurf, Zed) and opens the chosen one over ssh-remote — the same detection + launch as the `i` picker in `ahjo top`. A lone detected IDE opens directly; with several, ahjo prompts on a TTY. The container must be running (`ahjo shell <alias>` starts it). |
 | `ahjo ssh <alias>` | `exec ssh` into the container using the generated ssh-config (Mac-side or in-VM). |
 | `ahjo expose <alias> <container-port>` | Manually add an Incus proxy device exposing a container port on `127.0.0.1`. |
@@ -489,7 +495,7 @@ sudo ln -sf "$PWD/ahjo" /usr/local/bin/ahjo
 | `ahjo nuke [-y]` | Tear down everything `init` built so it can be rebuilt: containers, `ahjo-base` + `ahjo-osbase` images (and any leftover `coi-default` from a pre-Phase-1 install), host keys, port allocations. Clears the branch and repo entries from the registry; keeps `~/.ahjo/{config.toml,profiles}`. On macOS it instead stops and deletes the Lima VM, which takes the VM's own `~/.ahjo` (its `config.toml` and registry) with it, removes the Mac-side `~/.ahjo/cache`, unloads the paste daemon and strips ahjo's block from `~/.ssh/config`; it leaves the Mac-side `~/.ahjo/{config.toml,registry.toml,profiles,repos}` alone. |
 | `ahjo --version` | Print the version baked into the binary. (`ahjo version` also works on macOS; on Linux use the `--version` flag.) |
 
-Global config: `~/.ahjo/config.toml` (optional). See [`internal/config/config.go`](internal/config/config.go) for fields — currently `forward_env`, `port_range`, `auto_expose`, and `network`.
+Global config: `~/.ahjo/config.toml` (optional). See [`internal/config/config.go`](internal/config/config.go) for fields — currently `forward_env`, `port_range`, `auto_expose`, `network`, and `harnesses` (managed by `ahjo harness`).
 
 The `[auto_expose]` section controls automatic forwarding of container TCP
 loopback listeners to the host:
@@ -595,11 +601,14 @@ ahjo has three state layers: the host binary, the `ahjo-base` Incus image, and t
 | --- | --- |
 | Full reset (wipe everything, rebuild from scratch) | `ahjo nuke -y && ahjo init` |
 | Host binary or any embedded asset changed (`internal/ahjoruntime/feature/install.sh`, `ahjo-claude-prepare`, anything under `internal/ahjoruntime/`) | `ahjo update` |
-| Existing container should run on the new image | `ahjo shell <alias> --update` |
+| Coding agent enabled later, in a repo you already have | `ahjo shell <repo>@<default-branch>` once; new branches inherit it |
+| Coding agent enabled later, for repos you add from now on | `ahjo update` |
+| Existing repo should run on the new image | `ahjo repo rm <alias>`, then `ahjo repo add` (deletes the repo's containers) |
+| Branch container should be recreated from its repo's base container | `ahjo shell <alias> --update` |
 
 `ahjo update` is the brew-style "bring everything to current" verb: on macOS it pushes the matching `ahjo-linux-<arch>` into the VM (no-op when versions match) and then runs `ahjo update` inside the VM, which force-rebuilds `ahjo-base` by re-applying the embedded `ahjo-runtime` Feature on top of the local `ahjo-osbase` mirror. On Linux it skips the binary push and goes straight to the rebuild.
 
-`ahjo shell --update` is granular by design — `ahjo update` rebuilds the image but leaves running containers alone, so you can decide per-worktree whether to recreate. The worktree, host keys, registry entry, and ssh port are preserved. Worktrees you don't recreate keep running on the old image until you do.
+`ahjo update` rebuilds the image but leaves existing containers alone, and only `ahjo repo add` uses the image. `ahjo shell --update` recreates one branch container from its repo's base container, so it doesn't pick up a new image. It preserves the host keys, registry entry, and ssh port.
 
 `ahjo nuke` is for the rare case when state itself is wrong (mismatched aliases, corrupt registry, etc.). For ordinary "I changed the code" iteration, `ahjo update` is what you want.
 

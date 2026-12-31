@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/macsecret"
 	"github.com/lasselaakkonen/ahjo/internal/paths"
 	"github.com/lasselaakkonen/ahjo/internal/registry"
@@ -31,7 +32,7 @@ const ghTokenKey = "GH_TOKEN"
 //   - repo add <url>:         prompt + Keychain store, inject GH_TOKEN on relay
 //   - repo set-token <alias>: prompt + Keychain store, inject GH_TOKEN on relay
 //   - shell <alias>:          Keychain read, inject GH_TOKEN on relay (silent miss)
-//   - claude <alias>:         same as shell
+//   - claude|codex|… <alias>: same as shell, for every harness in the registry
 //   - create <alias> <br>:    registered alias → same as shell (for `git fetch`);
 //     unregistered owner/repo → the repo add prompt (first-add)
 //   - repo pull <alias>:      same as shell (for `git pull`)
@@ -50,6 +51,9 @@ func interceptRepoSubcommand(args []string) (newArgs []string, env []string, err
 	if len(args) == 0 {
 		return args, nil, nil
 	}
+	if _, ok := harness.Get(harness.ID(args[0])); ok {
+		return interceptShellLike(args)
+	}
 	switch args[0] {
 	case "repo":
 		if len(args) >= 2 {
@@ -64,7 +68,7 @@ func interceptRepoSubcommand(args []string) (newArgs []string, env []string, err
 		}
 	case "create":
 		return interceptCreate(args)
-	case "shell", "claude":
+	case "shell":
 		return interceptShellLike(args)
 	case "rm":
 		return interceptRm(args)
@@ -248,7 +252,7 @@ func interceptRepoSetToken(args []string) ([]string, []string, error) {
 }
 
 // interceptShellLike fetches an existing Keychain entry for `shell <alias>` /
-// `claude <alias>` and forwards it as GH_TOKEN. A miss is silent so the
+// `<harness> <alias>` and forwards it as GH_TOKEN. A miss is silent so the
 // existing public-repo / ssh-agent flow keeps working when the user never
 // stored a PAT.
 func interceptShellLike(args []string) ([]string, []string, error) {
@@ -256,7 +260,7 @@ func interceptShellLike(args []string) ([]string, []string, error) {
 }
 
 // interceptAliasRead is the shared "registered alias → relay its Keychain
-// PAT" path for shell / claude / create / repo pull. A Keychain error is
+// PAT" path for shell / the harnesses / create / repo pull. A Keychain error is
 // fatal: surface it rather than silently relaying without a token the user
 // expects.
 func interceptAliasRead(args []string, alias string) ([]string, []string, error) {
@@ -438,7 +442,7 @@ func findCreateAlias(rest []string) string {
 
 // firstNonFlag returns the first positional argument, skipping flag values
 // for the small set of string flags shared across repo subcommands, plus
-// claude's --container-config.
+// the harness commands' --container-config.
 func firstNonFlag(rest []string) string {
 	stringFlags := map[string]bool{"--default-base": true, "--as": true, "--container-config": true}
 	for i := 0; i < len(rest); i++ {

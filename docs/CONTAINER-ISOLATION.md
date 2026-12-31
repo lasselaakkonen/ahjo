@@ -44,6 +44,7 @@ These are the *intentional* leaks — every other path is closed.
 | --- | --- | --- |
 | `~/.ahjo-shared/` (Lima virtiofs mount) | VM → Mac, read-write | generated `ssh-config` + `aliases` map so `ahjo ssh <alias>` works from the Mac |
 | `forward_env` | VM → container | names listed in `~/.ahjo/config.toml` (default: `CLAUDE_CODE_OAUTH_TOKEN` + `GH_TOKEN`, sourced from `~/.ahjo/.env`) plus per-repo names approved in `registry.toml`; names requested only by the in-container config are not forwarded |
+| Codex login | VM (or Linux host) → container | opt-in with `ahjo harness enable codex`, off by default. On attach, `~/.codex/auth.json` is copied without its refresh token into the containers of **every** repo: code in a container can use the login for up to 10 days but can't renew it. See [HARNESSES.md](HARNESSES.md) |
 | Host keys dir | VM → container, read-only | per-branch sshd keys + `authorized_keys` (single-file bind mount at `/home/ubuntu/.ssh/authorized_keys`) |
 | SSH agent socket | Mac → VM → container | conditional — suppressed (proxy device and ssh-config `ForwardAgent`) when an HTTPS+PAT origin covers the repo; **see "GitHub credentials" below** |
 | Per-repo GH PAT | Mac Keychain (or Linux disk) → VM → container | one `GH_TOKEN` per repo, injected per exec into ahjo-started processes, never stored in Incus config; **see below** |
