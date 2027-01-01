@@ -45,6 +45,7 @@ case "$*" in
 *ahjo-check*) event check; cat "$FAKE_INCUS/missing" 2>/dev/null ;;
 *ahjo-codex-auth*) event auth; cat >"$FAKE_INCUS/stdin"
    exit "$(cat "$FAKE_INCUS/write-exit" 2>/dev/null || echo 0)" ;;
+*ahjo-agy-auth*) event agy-auth; cat >"$FAKE_INCUS/agy-stdin" ;;
 *"echo removed"*) event scrub; cat "$FAKE_INCUS/scrub" 2>/dev/null || echo removed ;;
 list*) for name; do :; done
    status="$(sed -n "s/^$name //p" "$FAKE_INCUS/containers" 2>/dev/null | tail -n1)"
@@ -62,8 +63,12 @@ exit 0
 	t.Setenv("PATH", e.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	unknownHarnessWarning = sync.Once{}
-	oldAuth, oldApply := codexContainerAuth, applyHarness
-	t.Cleanup(func() { codexContainerAuth, applyHarness = oldAuth, oldApply })
+	oldAuth, oldAgy, oldApply := codexContainerAuth, agyContainerLogin, applyHarness
+	t.Cleanup(func() { codexContainerAuth, agyContainerLogin, applyHarness = oldAuth, oldAgy, oldApply })
+	agyContainerLogin = func() ([]byte, error) {
+		t.Error("unexpected host agy login read")
+		return nil, errors.New("unexpected")
+	}
 	codexContainerAuth = func(context.Context) ([]byte, string, error) {
 		t.Error("unexpected host login read")
 		return nil, "", errors.New("unexpected")
@@ -265,8 +270,8 @@ func TestCodexAuthScript(t *testing.T) {
 		{"keeps own ChatGPT login", `{"tokens":{"access_token":"OWN","refresh_token":"OWN"}}`, fakeCodexAuth, "kept", 0, `{"tokens":{"access_token":"OWN","refresh_token":"OWN"}}`},
 		{"keeps own API key", `{"OPENAI_API_KEY":"OWN"}`, fakeCodexAuth, "kept", 0, `{"OPENAI_API_KEY":"OWN"}`},
 		{"keeps other credential kinds", `{"auth_mode":"x","tokens":null,"some_token":"OWN"}`, fakeCodexAuth, "kept", 0, `{"auth_mode":"x","tokens":null,"some_token":"OWN"}`},
-		{"truncated input keeps old file", older, fakeCodexAuth[:40], "", codexAuthTruncated, older},
-		{"no input keeps old file", older, "", "", codexAuthTruncated, older},
+		{"truncated input keeps old file", older, fakeCodexAuth[:40], "", authTruncated, older},
+		{"no input keeps old file", older, "", "", authTruncated, older},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -310,8 +315,8 @@ func TestCodexAuthScript_RefusesSymlinks(t *testing.T) {
 			if err := os.Symlink(dest, filepath.Join(home, link)); err != nil {
 				t.Fatal(err)
 			}
-			if _, code := runAuthScript(t, home, fakeCodexAuth); code != codexAuthSymlink {
-				t.Errorf("exit %d, want %d", code, codexAuthSymlink)
+			if _, code := runAuthScript(t, home, fakeCodexAuth); code != authSymlink {
+				t.Errorf("exit %d, want %d", code, authSymlink)
 			}
 			if entries, _ := os.ReadDir(target); len(entries) != 0 {
 				t.Errorf("wrote through the symlink: %v", entries)

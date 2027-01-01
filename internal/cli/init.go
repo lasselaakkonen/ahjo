@@ -67,8 +67,8 @@ func newInitCmd() *cobra.Command {
  12. install and log in to the other chosen agents on this host. A failure
      here does not stop init; retry with 'ahjo harness login <id>'
 
-For unattended setup, --harnesses codex enables Codex without asking and
---harnesses none adds nothing. Neither disables an agent that is already
+For unattended setup, --harnesses codex enables Codex without asking (or a
+comma-separated list, such as codex,agy,opencode) and --harnesses none adds nothing. Neither disables an agent that is already
 enabled; use 'ahjo harness disable <id>' for that. Logging in needs a terminal.
 
 Each step detects whether it's already done and skips, so re-runs are safe.

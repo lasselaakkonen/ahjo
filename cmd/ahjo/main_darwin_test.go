@@ -15,6 +15,7 @@ func TestParseInitHarnesses(t *testing.T) {
 		{"separate value", []string{"--harnesses", "codex", "-y"}, "codex", false},
 		{"equals value", []string{"-y", "--harnesses=codex"}, "codex", false},
 		{"normalised", []string{"--harnesses=claude, codex"}, "claude,codex", false},
+		{"several", []string{"--harnesses", "codex,agy,opencode"}, "codex,agy,opencode", false},
 		{"none", []string{"--harnesses", "none"}, "none", false},
 		{"last wins", []string{"--harnesses=none", "--harnesses", "codex"}, "codex", false},
 		{"missing value", []string{"--harnesses"}, "", true},

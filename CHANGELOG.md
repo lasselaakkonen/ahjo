@@ -5,6 +5,8 @@
 ### Added
 
 - Containers can run Codex next to Claude Code. `ahjo init` asks whether to use it, `ahjo codex <alias>` launches it, and Claude can call it, for example with `codex exec review --base <branch>`. You log in once on the host (on macOS, inside the Lima VM). ahjo copies that login, without its refresh token, into the containers of every repo when you attach, and renews it on the host. Codex is off until you enable it. See [docs/HARNESSES.md](docs/HARNESSES.md).
+- Containers can run Google's Antigravity CLI (`ahjo agy <alias>`, `ahjo harness enable agy`). Its Google login, including the refresh token, is copied into the containers of every repo and works until you revoke it, so it is off by default and `ahjo init` defaults to no.
+- Containers can run OpenCode (`ahjo opencode <alias>`, `ahjo harness enable opencode`). ahjo saves your provider API keys on the host and forwards them into every ahjo session while OpenCode is enabled. Names that would affect other agents, such as `ANTHROPIC_API_KEY`, are refused.
 - `ahjo harness list|enable|login|disable` manages coding agents after init, and `ahjo init --harnesses codex` (or `none`) presets the choice for unattended setup.
 - `ahjo update` refreshes the enabled coding agents and builds them into `ahjo-base`, which repos you add later use. `ahjo doctor` warns when an enabled one is not installed or not logged in.
 - `a` on a container in `ahjo top` asks which enabled coding agent to run, starting on the one you launched last from any repo. With only Claude Code enabled it goes straight to the terminal picker, as before.

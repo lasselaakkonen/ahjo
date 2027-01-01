@@ -63,6 +63,7 @@ main() {
 	step_mirror
 	step_ls_top
 	step_shell
+	step_agy_opencode
 	step_ssh
 	step_claude
 	step_ide
@@ -470,6 +471,69 @@ EOF
 	# must not have written the PAT back into container config.
 	assert_container_env_unset "$BRANCH_CONTAINER" GH_TOKEN
 	assert_container_env_unset "$BRANCH_CONTAINER" GITHUB_TOKEN
+}
+
+# 8.1 agy + opencode — machine-asserted with a made-up login and API key, and
+#     stub binaries in the sandbox container, so nothing is downloaded and no
+#     provider is contacted. Linux only, like the Codex check: it writes to the
+#     throwaway HOME. The stub opencode records how ahjo launched it.
+step_agy_opencode() {
+	section "8.1 agy + opencode — login copy, key forwarding, launch flags"
+	if [ -z "$AHJO_E2E_ISOLATED_HOME" ] || [ "$HOME" != "$AHJO_E2E_ISOLATED_HOME" ]; then
+		note "skipping (needs the isolated HOME, Linux only)"
+		return 0
+	fi
+	local cfg="$HOME/.ahjo/config.toml" backup="" key=E2E_PROVIDER_KEY val=e2e-fake-key
+	local host_dir="$HOME/.gemini/antigravity-cli" dir=/home/ubuntu/.gemini/antigravity-cli
+	local login='{"token":{"access_token":"e2e-fake","token_type":"Bearer","refresh_token":"e2e-fake-refresh","expiry":"2026-01-01T00:00:00Z"},"auth_method":"consumer"}'
+	(
+		umask 077
+		mkdir -p "$host_dir"
+		printf '%s' "$login" >"$host_dir/antigravity-oauth-token"
+	)
+	# shellcheck disable=SC2016 # expanded by the stub, in the container
+	cexec "$BRANCH_CONTAINER" sh -c '
+		printf "#!/bin/sh\nexit 0\n" >/usr/local/bin/agy
+		printf "%s\n" "#!/bin/sh" "echo \"\$* \$E2E_PROVIDER_KEY [\$ANTHROPIC_API_KEY]\" >/home/ubuntu/e2e-opencode" >/usr/local/bin/opencode
+		chmod 0755 /usr/local/bin/agy /usr/local/bin/opencode'
+	ahjo env set "$key" "$val"
+	ahjo env set ANTHROPIC_API_KEY e2e-must-not-pass
+
+	if [ -e "$cfg" ]; then
+		backup="$(mktemp "$HOME/config-e2e.XXXXXX")"
+		cp -p "$cfg" "$backup"
+		sed -i '/^harnesses *=/d; /^opencode_env *=/d' "$cfg"
+	fi
+	{
+		printf 'harnesses = ["claude", "agy", "opencode"]\n'
+		printf 'opencode_env = ["%s", "ANTHROPIC_API_KEY"]\n' "$key"
+		if [ -n "$backup" ]; then cat "$cfg"; fi
+	} >"$cfg.e2e"
+	mv "$cfg.e2e" "$cfg"
+
+	local rc=0
+	ahjo opencode "$BRANCH_ALIAS" || rc=$?
+
+	# Restore first, so a failed assertion can't affect later steps.
+	if [ -n "$backup" ]; then mv "$backup" "$cfg"; else rm -f "$cfg"; fi
+	rm -rf "$host_dir"
+	ahjo env unset "$key"
+	ahjo env unset ANTHROPIC_API_KEY
+	[ "$rc" = 0 ] || fail "ahjo opencode exited with $rc"
+
+	local got meta
+	got="$(cexec "$BRANCH_CONTAINER" cat /home/ubuntu/e2e-opencode)" || fail "opencode was not launched"
+	[ "$got" = "--standalone --auto $val []" ] ||
+		fail "opencode got the wrong flags or keys" "$got"
+	got="$(cexec "$BRANCH_CONTAINER" cat "$dir/antigravity-oauth-token")" || fail "attach did not copy the agy login"
+	[ "$got" = "$login" ] || fail "the container's agy login differs from the host's" "$got"
+	meta="$(cexec "$BRANCH_CONTAINER" stat -c '%U %a' "$dir/antigravity-oauth-token")"
+	[ "$meta" = "ubuntu 600" ] || fail "agy login has owner/mode '$meta', expected 'ubuntu 600'"
+	if cexec "$BRANCH_CONTAINER" test -e "$dir/cache/onboarding.json"; then
+		fail "ahjo marked agy's first-run wizard as completed, though the host's is not"
+	fi
+	cexec "$BRANCH_CONTAINER" rm -rf "$dir" /home/ubuntu/e2e-opencode /usr/local/bin/agy /usr/local/bin/opencode
+	pass "opencode got its key but not ANTHROPIC_API_KEY, and agy its login (ubuntu, 0600)"
 }
 
 # 9. ssh — alternate attach path, machine-asserted. `ahjo ssh` execs

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -357,11 +358,14 @@ func applyRawIdmap(containerName string) error {
 // ApprovedForwardEnv (see forwardenv.go — the in-container file can request
 // names but never grant them). Values resolve against the per-repo .env
 // (highest precedence), then tokenstore.Resolver (process env, then
-// ~/.ahjo/.env). Keys that aren't set anywhere fall through silently. dcConf
+// ~/.ahjo/.env). Keys that aren't set anywhere fall through silently. While
+// opencode is enabled, the names in cfg.OpencodeEnv count as global too, so
+// every session has the keys and any agent can call opencode. dcConf
 // may be nil when the repo has no ahjocontainer.json; the global default
 // still applies.
 //
-// Requested names that are not approved (or not valid env names) are
+// Requested names that are not approved (or not valid env names), and
+// opencode_env names that are never forwarded, are
 // returned in skip instead of being forwarded; branchEnv never prompts.
 // Callers that attach report skip once (skip.report); the postStart pass in
 // prepareBranchContainer ignores it so the hint isn't printed twice.
@@ -393,14 +397,16 @@ func branchEnv(containerName string, dcConf *ahjocontainer.Config) (env map[stri
 		}
 	}
 
-	allowed, pending, invalid := partitionForwardEnv(gcfg.ForwardEnv, approved, requestedForwardEnv(dcConf))
+	apiKeys, refused := opencodeForwardEnv(gcfg)
+	global := slices.Concat(gcfg.ForwardEnv, apiKeys)
+	allowed, pending, invalid := partitionForwardEnv(global, approved, requestedForwardEnv(dcConf))
 	skip.Pending, skip.Invalid = pending, invalid
 
 	lookup, lerr := tokenstore.Resolver()
 	if lerr != nil {
 		fmt.Fprintf(cobraOutErr(), "warn: read %s: %v\n", tokenstore.Path(), lerr)
 	}
-	env = resolveForwardEnv(forwardEnvKeys(gcfg.ForwardEnv, allowed), repoEnv, lookup)
+	env = resolveForwardEnv(forwardEnvKeys(global, allowed), repoEnv, lookup)
 	// The repo PAT is injected per exec (shell, claude, postAttach,
 	// postStart), never stored on the container.
 	if slug != "" {
@@ -409,6 +415,9 @@ func branchEnv(containerName string, dcConf *ahjocontainer.Config) (env map[stri
 		}
 	}
 	forwardTerminalEnv(env)
+	for _, r := range refused {
+		skip.Refused = append(skip.Refused, refusedKey{r, stillForwarded(r.Name, env, repoEnv, gcfg.ForwardEnv, allowed)})
+	}
 	return env, skip, nil
 }
 

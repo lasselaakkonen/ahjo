@@ -344,6 +344,8 @@ func TestInterceptRepoSubcommand_UnknownAliasPassesThrough(t *testing.T) {
 		{"shell", "o/r@feat"},
 		{"claude", "o/r@feat"},
 		{"codex", "o/r@feat"},
+		{"agy", "o/r@feat"},
+		{"opencode", "o/r@feat"},
 		{"repo", "pull"},
 	}
 	for _, args := range cases {

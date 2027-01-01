@@ -1,9 +1,11 @@
 package ahjoharnesses_test
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -33,8 +35,8 @@ func TestFeatureIsValid(t *testing.T) {
 		t.Errorf("id = %q, want %q", meta.ID, ahjoharnesses.FeatureID)
 	}
 	scripts, _ := filepath.Glob(filepath.Join(dst, "*.sh"))
-	if len(scripts) != 3 {
-		t.Fatalf("scripts = %v, want install.sh, codex-install.sh and codex-config.sh", scripts)
+	if len(scripts) != 4 {
+		t.Fatalf("scripts = %v, want install.sh, vendor-install.sh, codex-config.sh and agy-config.sh", scripts)
 	}
 	for _, s := range scripts {
 		if out, err := exec.Command("bash", "-n", s).CombinedOutput(); err != nil {
@@ -59,17 +61,36 @@ func TestInstallScriptCoversRegistry(t *testing.T) {
 	}
 }
 
-// Runs codex-install.sh with a fake curl that "downloads" a harmless script.
+// Runs vendor-install.sh with a fake curl that "downloads" a harmless script.
 // Never through a login shell, which could reset PATH to the real curl.
 func TestCodexInstallScript(t *testing.T) {
-	script := filepath.Join(materialize(t), "codex-install.sh")
+	testVendorInstall(t, "codex", "https://chatgpt.com/codex/install.sh", "1 /")
+}
+
+func TestAgyInstallScript(t *testing.T) {
+	testVendorInstall(t, "agy", "https://antigravity.google/cli/install.sh", " /")
+}
+
+func TestOpencodeInstallScript(t *testing.T) {
+	home := testVendorInstall(t, "opencode", "https://opencode.ai/install", " /")
+	if b, _ := os.ReadFile(filepath.Join(home, "args")); string(b) != "--no-modify-path version=\n" {
+		t.Errorf("args = %q", b)
+	}
+}
+
+// testVendorInstall expects the installer from url to see ranPrefix, which is
+// CODEX_NON_INTERACTIVE and the start of CURL_HOME, and returns its HOME.
+func testVendorInstall(t *testing.T, id, url, ranPrefix string) string {
+	t.Helper()
+	script := filepath.Join(materialize(t), "vendor-install.sh")
 	run := func(t *testing.T, curlExit string) (home string, err error) {
 		home = t.TempDir()
 		bin := t.TempDir()
 		fake := `#!/bin/sh
 cp "$CURL_HOME/.curlrc" "$HOME/seen-curlrc"
+echo "$*" >"$HOME/curl-args"
 while [ "$1" != -o ]; do shift; done
-echo 'echo "$CODEX_NON_INTERACTIVE $CURL_HOME" >"$HOME/ran"' >"$2"
+echo 'echo "$CODEX_NON_INTERACTIVE $CURL_HOME" >"$HOME/ran"; echo "$* version=$VERSION" >"$HOME/args"' >"$2"
 exit ` + curlExit + "\n"
 		if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(fake), 0o755); err != nil {
 			t.Fatal(err)
@@ -77,8 +98,8 @@ exit ` + curlExit + "\n"
 		if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("proxy = p:1"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command("bash", script)
-		cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir()}
+		cmd := exec.Command("bash", script, id)
+		cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + home, "VERSION=9", "TMPDIR=" + t.TempDir()}
 		out, err := cmd.CombinedOutput()
 		t.Logf("%s", out)
 		return home, err
@@ -88,11 +109,14 @@ exit ` + curlExit + "\n"
 	if err != nil {
 		t.Fatal(err)
 	}
+	if b, _ := os.ReadFile(filepath.Join(home, "curl-args")); !strings.Contains(string(b), " "+url+" ") {
+		t.Errorf("curl args = %q, want %s", b, url)
+	}
 	ran, _ := os.ReadFile(filepath.Join(home, "ran"))
-	if !strings.HasPrefix(string(ran), "1 /") {
+	if !strings.HasPrefix(string(ran), ranPrefix) {
 		t.Errorf("installer env = %q, want non-interactive and CURL_HOME set", ran)
 	}
-	if _, err := os.Stat(strings.TrimSpace(strings.TrimPrefix(string(ran), "1 "))); !os.IsNotExist(err) {
+	if _, err := os.Stat(strings.TrimSpace(strings.TrimPrefix(string(ran), strings.TrimSuffix(ranPrefix, "/")))); !os.IsNotExist(err) {
 		t.Errorf("temp dir left behind: %v", err)
 	}
 	rc, _ := os.ReadFile(filepath.Join(home, "seen-curlrc"))
@@ -102,6 +126,7 @@ exit ` + curlExit + "\n"
 		}
 	}
 
+	okHome := home
 	home, err = run(t, "28")
 	if err == nil {
 		t.Error("failed download reported success")
@@ -109,6 +134,7 @@ exit ` + curlExit + "\n"
 	if _, err := os.Stat(filepath.Join(home, "ran")); !os.IsNotExist(err) {
 		t.Error("ran an installer whose download failed")
 	}
+	return okHome
 }
 
 // Only selections that install nothing are executed.
@@ -162,5 +188,37 @@ func TestCodexConfig(t *testing.T) {
 	run()
 	if b, _ := os.ReadFile(cfg); string(b) != "# mine\n" {
 		t.Errorf("existing config overwritten: %q", b)
+	}
+}
+
+func TestAgyConfig(t *testing.T) {
+	script := filepath.Join(materialize(t), "agy-config.sh")
+	home := t.TempDir()
+	run := func() {
+		t.Helper()
+		cmd := exec.Command("bash", script)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("agy-config.sh: %v\n%s", err, out)
+		}
+	}
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	cfg := filepath.Join(dir, "settings.json")
+	run()
+	var got map[string]any
+	b, _ := os.ReadFile(cfg)
+	if err := json.Unmarshal(b, &got); err != nil || !reflect.DeepEqual(got, map[string]any{"trustedWorkspaces": []any{"/repo"}}) {
+		t.Errorf("settings = %s, %v", b, err)
+	}
+	// The wizard asks for consent, so nothing may mark it completed here.
+	if _, err := os.Stat(filepath.Join(dir, "cache")); !os.IsNotExist(err) {
+		t.Errorf("cache dir: %v", err)
+	}
+	if err := os.WriteFile(cfg, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if b, _ := os.ReadFile(cfg); string(b) != "{}" {
+		t.Errorf("existing settings overwritten: %q", b)
 	}
 }

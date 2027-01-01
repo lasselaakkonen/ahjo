@@ -24,10 +24,11 @@ import (
 // an unresponsive container can't hang the attach.
 const harnessExecTimeout = 30 * time.Second
 
-// Seams: the first reads (and may renew) the real host login, the second
-// downloads an installer. Tests must never reach either.
+// Seams: the first two read (and may renew) the real host logins, the third
+// downloads an installer. Tests must never reach any of them.
 var (
 	codexContainerAuth = harness.CodexContainerAuth
+	agyContainerLogin  = harness.AgyContainerLogin
 	applyHarness       = devcontainer.ApplyHarness
 )
 
@@ -55,7 +56,9 @@ func prepareHarnesses(ctx context.Context, container string, enabled []harness.H
 }
 
 // ensureHarnesses installs the harnesses missing from container: those enabled
-// after its repo was added.
+// after its repo was added. If the one being launched is missing, only that one
+// is installed: the user is waiting for it, and the rest can wait for a later
+// attach.
 func ensureHarnesses(ctx context.Context, container string, optional []harness.Harness, launch harness.ID) error {
 	missing, err := missingHarnesses(ctx, container, optional)
 	if err != nil {
@@ -67,70 +70,89 @@ func ensureHarnesses(ctx context.Context, container string, optional []harness.H
 		fmt.Fprintf(cobraOutErr(), "warn: check installed harnesses: %v\n", err)
 		return nil
 	}
-	if len(missing) == 0 {
-		return nil
+	if i := slices.IndexFunc(missing, func(h harness.Harness) bool { return h.ID == launch }); i >= 0 {
+		return installLaunched(ctx, container, missing[i], slices.Delete(slices.Clone(missing), i, i+1))
 	}
-	launchMissing := slices.ContainsFunc(missing, func(h harness.Harness) bool { return h.ID == launch })
+	return installSide(ctx, container, missing)
+}
 
-	// paused reports, and tells the user, that side installs are on hold here.
-	paused := func() bool {
-		if launchMissing || !sideInstallsPaused(container) {
-			return false
-		}
-		fmt.Fprintf(cobraOut(), "→ %s not installed here: the last try timed out. Run `ahjo %s %s` to install with more time.\n",
-			missing[0].Name, missing[0].ID, aliasForContainer(container))
-		return true
+// installLaunched installs the harness about to be launched. others are also
+// missing but left for later.
+func installLaunched(ctx context.Context, container string, h harness.Harness, others []harness.Harness) error {
+	switch {
+	case len(others) == 0:
+		_ = os.Remove(sideInstallMarker(container)) // nothing left that it could hold back
+	case !sideInstallsPaused(container):
+		fmt.Fprintf(cobraOut(), "→ %s also missing here; a later attach installs the rest\n", harnessNames(others))
+	default:
+		printPaused(container, others)
 	}
-	if launchMissing {
-		_ = os.Remove(sideInstallMarker(container))
-	} else if paused() {
-		return nil
-	}
-
-	// Attaches from two terminals would otherwise install over each other.
-	waitCtx, cancel := ctx, context.CancelFunc(func() {})
-	if !launchMissing {
-		waitCtx, cancel = context.WithTimeout(ctx, sideInstallTimeout)
-	}
-	defer cancel()
-	release, err := lockHarnessInstall(waitCtx, container, func() {
-		fmt.Fprintln(cobraOut(), "→ another ahjo session is installing coding agents in this container; waiting for it")
-	})
-	if err == nil {
-		defer release()
-		// The previous holder has usually just installed them.
-		missing, err = missingHarnesses(ctx, container, missing)
-	}
+	release, missing, err := lockAndRecheck(ctx, container, []harness.Harness{h})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if launchMissing {
-			return fmt.Errorf("prepare to install coding agents: %w", err)
+		return fmt.Errorf("prepare to install %s: %w", h.Name, err)
+	}
+	defer release()
+	if len(missing) == 0 {
+		return nil
+	}
+	announceInstall(container, h)
+	if err := applyHarness(ctx, container, h.ID, cobraOut()); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("install %s: %w", h.Name, err)
+	}
+	return nil
+}
+
+// installSide installs harnesses the user didn't ask to launch. Problems only
+// warn, and all of them together get sideInstallTimeout.
+func installSide(ctx context.Context, container string, missing []harness.Harness) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	if sideInstallsPaused(container) {
+		printPaused(container, missing)
+		return nil
+	}
+	waitCtx, cancelWait := context.WithTimeout(ctx, sideInstallTimeout)
+	defer cancelWait()
+	release, missing, err := lockAndRecheck(waitCtx, container, missing)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		fmt.Fprintf(cobraOutErr(), "warn: missing coding agents not installed: %v; the next attach tries again\n", err)
 		return nil
 	}
+	defer release()
+	if len(missing) == 0 {
+		return nil
+	}
 	// The session we waited for may have just timed out.
-	if len(missing) == 0 || paused() {
+	if sideInstallsPaused(container) {
+		printPaused(container, missing)
 		return nil
 	}
 
-	for _, h := range missing {
-		fmt.Fprintf(cobraOut(), "→ %s is missing from this container; installing it now (large download, hundreds of MB on disk).\n  %s\n",
-			h.Name, inheritHint(container))
-		err := installHarness(ctx, container, h, h.ID == launch)
+	sideCtx, cancel := context.WithTimeout(ctx, sideInstallTimeout)
+	defer cancel()
+	for i, h := range missing {
+		announceInstall(container, h)
+		err := applyHarness(sideCtx, container, h.ID, cobraOut())
 		switch {
 		case err == nil:
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case h.ID == launch:
-			return fmt.Errorf("install %s: %w", h.Name, err)
-		case errors.Is(err, errSideInstallTimeout):
+		case errors.Is(sideCtx.Err(), context.DeadlineExceeded):
 			pauseSideInstalls(container)
-			fmt.Fprintf(cobraOutErr(), "warn: install %s: %v; continuing without it and not trying again here for %d hours.\n"+
-				"      `ahjo %s %s` installs it now and allows more time.\n",
-				h.Name, err, int(sideInstallPause.Hours()), h.ID, aliasForContainer(container))
+			fmt.Fprintf(cobraOutErr(), "warn: %s not installed: the %s ahjo allows for this while you wait ran out.\n"+
+				"      Continuing without, and not trying again here for %d hours. To install now, with more time: %s\n",
+				harnessNames(missing[i:]), sideInstallTimeout, int(sideInstallPause.Hours()), installCommands(container, missing[i:]))
+			return nil
 		default:
 			fmt.Fprintf(cobraOutErr(), "warn: install %s: %v; continuing without it, the next attach tries again\n", h.Name, err)
 		}
@@ -138,27 +160,51 @@ func ensureHarnesses(ctx context.Context, container string, optional []harness.H
 	return nil
 }
 
-// sideInstallTimeout limits installing a harness the user didn't ask to launch,
-// since it holds up the session they did ask for. Codex is a 200 MB download,
-// so 5 minutes is enough from about 5.5 Mbit/s up. A stalled download gives up
-// sooner, see codex-install.sh. A launched harness gets Apply's own limit.
-var sideInstallTimeout = 5 * time.Minute
-
-// errSideInstallTimeout marks an install that ran into sideInstallTimeout.
-var errSideInstallTimeout = errors.New("timed out")
-
-func installHarness(ctx context.Context, container string, h harness.Harness, launched bool) error {
-	if launched {
-		return applyHarness(ctx, container, h.ID, cobraOut())
-	}
-	sideCtx, cancel := context.WithTimeout(ctx, sideInstallTimeout)
-	defer cancel()
-	err := applyHarness(sideCtx, container, h.ID, cobraOut())
-	if err != nil && ctx.Err() == nil && errors.Is(sideCtx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("%w after %s", errSideInstallTimeout, sideInstallTimeout)
-	}
-	return err
+func announceInstall(container string, h harness.Harness) {
+	fmt.Fprintf(cobraOut(), "→ %s is missing from this container; installing it now (large download, hundreds of MB on disk).\n  %s\n",
+		h.Name, inheritHint(container))
 }
+
+func printPaused(container string, missing []harness.Harness) {
+	fmt.Fprintf(cobraOut(), "→ %s not installed here: the last try timed out. To install now, with more time: %s\n",
+		harnessNames(missing), installCommands(container, missing))
+}
+
+// installCommands lists one command per harness: launching one installs only
+// that one.
+func installCommands(container string, hs []harness.Harness) string {
+	alias := aliasForContainer(container)
+	var cmds []string
+	for _, h := range hs {
+		cmds = append(cmds, fmt.Sprintf("`ahjo %s %s`", h.ID, alias))
+	}
+	return strings.Join(cmds, ", ")
+}
+
+// lockAndRecheck takes the install lock, because attaches from two terminals
+// would otherwise install over each other, and returns which of hs are still
+// missing: the previous holder has usually just installed them.
+func lockAndRecheck(ctx context.Context, container string, hs []harness.Harness) (func(), []harness.Harness, error) {
+	release, err := lockHarnessInstall(ctx, container, func() {
+		fmt.Fprintln(cobraOut(), "→ another ahjo session is installing coding agents in this container; waiting for it")
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	missing, err := missingHarnesses(ctx, container, hs)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return release, missing, nil
+}
+
+// sideInstallTimeout limits installing the harnesses the user didn't ask to
+// launch, all together, since they hold up the session they did ask for. Codex
+// is a 200 MB download, so 5 minutes is enough for it from about 5.5 Mbit/s up.
+// A stalled download gives up sooner, see vendor-install.sh. A launched harness
+// gets Apply's own limit.
+var sideInstallTimeout = 5 * time.Minute
 
 // sideInstallPause is how long side installs are skipped in a container after
 // one timed out. On a slow link every attach would otherwise lose
@@ -273,17 +319,23 @@ func markClonedLogins(container string) error {
 	return os.WriteFile(p, nil, 0o600)
 }
 
-// scrubClonedLogins removes the login copy a new clone inherited from its
+// scrubClonedLogins removes the login copies a new clone inherited from its
 // repo's base container. Otherwise branches created after `ahjo harness
-// disable` would still receive the login. An enabled harness gets a fresh one
+// disable` would still receive them. An enabled harness gets a fresh one
 // from syncHarnessAuth. The user's own logins are kept.
 func scrubClonedLogins(ctx context.Context, container string) {
 	marker := clonedLoginsMarker(container)
 	if _, err := os.Stat(marker); err != nil {
 		return
 	}
-	if _, err := removeCopiedCodexLogin(ctx, container); err != nil {
-		fmt.Fprintf(cobraOutErr(), "warn: could not remove the Codex login copied from the base container: %v; the next attach tries again\n", err)
+	var ids []harness.ID
+	for _, h := range harness.All() {
+		if _, ok := copiedLogins[h.ID]; ok {
+			ids = append(ids, h.ID)
+		}
+	}
+	if _, err := removeCopiedLogins(ctx, container, ids...); err != nil {
+		fmt.Fprintf(cobraOutErr(), "warn: could not remove the logins copied from the base container: %v; the next attach tries again\n", err)
 		return
 	}
 	_ = os.Remove(marker)
@@ -319,7 +371,8 @@ func missingHarnesses(ctx context.Context, container string, hs []harness.Harnes
 	return missing, nil
 }
 
-// syncHarnessAuth passes the host login of each harness into container.
+// syncHarnessAuth passes the host login of each harness into container. API
+// keys are not handled here: branchEnv forwards those per session.
 // Problems only warn: the session is useful without them.
 //
 // A repo's default-branch container is also the base its branches are cloned
@@ -331,6 +384,8 @@ func syncHarnessAuth(ctx context.Context, container string, optional []harness.H
 		switch h.ID {
 		case harness.Codex:
 			warning, err = syncCodexAuth(ctx, container)
+		case harness.Agy:
+			err = syncAgyLogin(ctx, container)
 		}
 		if ctx.Err() != nil {
 			return
@@ -356,14 +411,34 @@ func syncCodexAuth(ctx context.Context, container string) (warning string, err e
 	return warning, writeCodexAuth(ctx, container, auth)
 }
 
-// Exit codes of codexAuthScript. Its stderr is discarded so that no tool can
-// echo part of a login, which leaves these to tell the user what happened.
+// Exit codes of the scripts that write a login. Their stderr is discarded so
+// that no tool can echo part of a login, which leaves these to tell the user
+// what happened.
 const (
-	codexAuthSymlink    = 10
-	codexAuthUnreadable = 11
-	codexAuthNoJQ       = 12
-	codexAuthTruncated  = 13
+	authSymlink    = 10
+	authUnreadable = 11
+	authNoJQ       = 12
+	authTruncated  = 13
 )
+
+// authScriptError words a failed login script. links and files name what the
+// script refuses to follow or can't read.
+func authScriptError(err error, links, files string) error {
+	var ee *incus.ExecError
+	if errors.As(err, &ee) {
+		switch ee.Code {
+		case authSymlink:
+			return errors.New(links + " is a symlink in the container; leaving it alone")
+		case authUnreadable:
+			return errors.New(files + " in the container is not a readable file; leaving it alone")
+		case authNoJQ:
+			return errors.New("jq is missing in the container, so an existing login can't be checked")
+		case authTruncated:
+			return errors.New("the login did not arrive intact; the existing file was kept")
+		}
+	}
+	return err
+}
 
 // codexAuthScript installs the auth.json arriving on stdin as
 // $HOME/.codex/auth.json. It runs as the container user, so it can't be tricked
@@ -429,18 +504,5 @@ func writeCodexAuth(ctx context.Context, container string, auth []byte) error {
 	_, err := incus.ExecInputContext(ctx, container, 1000,
 		map[string]string{"HOME": "/home/ubuntu"}, auth,
 		"sh", "-c", codexAuthScript, "ahjo-codex-auth", ahjoharnesses.CodexConfigScript, mode)
-	var ee *incus.ExecError
-	if errors.As(err, &ee) {
-		switch ee.Code {
-		case codexAuthSymlink:
-			return errors.New("~/.codex or ~/.codex/auth.json is a symlink in the container; leaving it alone")
-		case codexAuthUnreadable:
-			return errors.New("~/.codex/auth.json in the container is not a readable file; leaving it alone")
-		case codexAuthNoJQ:
-			return errors.New("jq is missing in the container, so an existing login can't be checked")
-		case codexAuthTruncated:
-			return errors.New("the login did not arrive intact; the existing file was kept")
-		}
-	}
-	return err
+	return authScriptError(err, "~/.codex or ~/.codex/auth.json", "~/.codex/auth.json")
 }

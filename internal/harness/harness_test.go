@@ -15,6 +15,7 @@ func TestResolve(t *testing.T) {
 		{"missing key means only Claude", nil, []ID{Claude}, nil},
 		{"Claude can't be left out", []string{"codex"}, []ID{Claude, Codex}, nil},
 		{"display order, no duplicates", []string{"codex", "claude", "codex"}, []ID{Claude, Codex}, nil},
+		{"all", []string{"opencode", "agy", "codex"}, []ID{Claude, Codex, Agy, Opencode}, nil},
 		{"unknown is reported, not fatal", []string{"nope", "codex"}, []ID{Claude, Codex}, []string{"nope"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -27,5 +28,16 @@ func TestResolve(t *testing.T) {
 				t.Errorf("Resolve(%v) = %v, %v; want %v, %v", tc.in, ids, unknown, tc.enabled, tc.unknown)
 			}
 		})
+	}
+}
+
+func TestLaunchScripts(t *testing.T) {
+	for id, want := range map[ID]string{
+		Agy:      "exec agy --dangerously-skip-permissions",
+		Opencode: "exec opencode --standalone --auto",
+	} {
+		if h, _ := Get(id); h.LaunchScript() != want {
+			t.Errorf("%s: %q, want %q", id, h.LaunchScript(), want)
+		}
 	}
 }

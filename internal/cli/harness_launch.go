@@ -16,25 +16,46 @@ import (
 )
 
 func newCodexCmd() *cobra.Command {
+	return newHarnessLaunchCmd(harness.Codex, "OpenAI Codex",
+		`Codex is installed into the container if it is missing, and the host's Codex
+login is passed in without its refresh token. A login made inside the container
+is left alone.`)
+}
+
+func newAgyCmd() *cobra.Command {
+	return newHarnessLaunchCmd(harness.Agy, "the Google Antigravity CLI",
+		`agy is installed into the container if it is missing, and the host's Google
+login is copied in. That copy keeps working until you revoke it in your Google
+account. A login made inside the container is left alone.`)
+}
+
+func newOpencodeCmd() *cobra.Command {
+	return newHarnessLaunchCmd(harness.Opencode, "OpenCode",
+		`opencode is installed into the container if it is missing. The provider API
+keys saved with `+"`ahjo harness login opencode`"+` are forwarded as environment
+variables, as they are in every ahjo session while OpenCode is enabled.`)
+}
+
+// newHarnessLaunchCmd builds `ahjo <id> <alias>` for a harness besides Claude.
+func newHarnessLaunchCmd(id harness.ID, product, about string) *cobra.Command {
+	h, _ := harness.Get(id)
 	var update bool
 	var force bool
 	var containerConfig string
 	cmd := &cobra.Command{
-		Use:   "codex <alias>",
-		Short: "Start (if needed) and launch `codex` inside the branch's container",
-		Long: `Like ` + "`ahjo claude`" + `, but launches OpenAI Codex in /repo as the
-in-container ` + "`ubuntu`" + ` user. Requires ` + "`ahjo harness enable codex`" + ` first.
+		Use:   string(id) + " <alias>",
+		Short: "Start (if needed) and launch `" + h.Binary + "` inside the branch's container",
+		Long: `Like ` + "`ahjo claude`" + `, but launches ` + product + ` in /repo as the
+in-container ` + "`ubuntu`" + ` user. Requires ` + "`ahjo harness enable " + string(id) + "`" + ` first.
 
-Codex is installed into the container if it is missing, and the host's Codex
-login is passed in without its refresh token. A login made inside the container
-is left alone.
+` + about + `
 
 --update and --force work as in ` + "`ahjo claude`" + `.
 
 ` + containerConfigHelpBlock,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runHarness(cmd.Context(), harness.Codex, args[0], update, force, containerConfig)
+			return runHarness(cmd.Context(), id, args[0], update, force, containerConfig)
 		},
 	}
 	cmd.Flags().BoolVar(&update, "update", false, updateFlagUsage)
@@ -63,6 +84,9 @@ func runHarness(ctx context.Context, id harness.ID, alias string, update, force 
 		fmt.Fprintf(cobraOutErr(), "warn: collect forward env: %v\n", err)
 	}
 	skip.report(cobraOutErr())
+	if id == harness.Opencode {
+		fmt.Fprint(cobraOutErr(), opencodeKeyWarning(env))
+	}
 	if err := runPostAttach(ctx, containerName, dcConf, env); err != nil {
 		return err
 	}

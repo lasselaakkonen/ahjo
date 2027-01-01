@@ -87,6 +87,35 @@ func TestSetHarnessLeavesUneditableFileAlone(t *testing.T) {
 	}
 }
 
+func TestSetOpencodeEnv(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const before = "# mine\nversion = 1\nharnesses = [\"claude\", \"opencode\"] # agents\n"
+	writeTestConfig(t, before)
+	set := func(name string, listed bool, want string) {
+		t.Helper()
+		if err := SetOpencodeEnv(name, listed); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(paths.ConfigPath()); string(b) != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", b, want)
+		}
+	}
+	set("A_KEY", false, before)
+	set("A_KEY", true, "opencode_env = [\"A_KEY\"]\n"+before)
+	set("B_KEY", true, "opencode_env = [\"A_KEY\", \"B_KEY\"]\n"+before)
+	set("A_KEY", false, "opencode_env = [\"B_KEY\"]\n"+before)
+	set("B_KEY", false, "opencode_env = []\n"+before)
+
+	const commented = "opencode_env = [\n  \"A_KEY\", # work\n]\n"
+	writeTestConfig(t, commented)
+	if err := SetOpencodeEnv("B_KEY", true); err == nil || !strings.Contains(err.Error(), `opencode_env = ["A_KEY", "B_KEY"]`) {
+		t.Errorf("err = %v, want one with the line to set", err)
+	}
+	if b, _ := os.ReadFile(paths.ConfigPath()); string(b) != commented {
+		t.Errorf("file changed:\n%s", b)
+	}
+}
+
 func writeTestConfig(t *testing.T, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(paths.ConfigPath()), 0o755); err != nil {

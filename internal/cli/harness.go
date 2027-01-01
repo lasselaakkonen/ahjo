@@ -17,6 +17,7 @@ import (
 	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/incus"
 	"github.com/lasselaakkonen/ahjo/internal/initflow"
+	"github.com/lasselaakkonen/ahjo/internal/lima"
 	"github.com/lasselaakkonen/ahjo/internal/lockfile"
 	"github.com/lasselaakkonen/ahjo/internal/registry"
 )
@@ -28,35 +29,46 @@ type harnessSetup struct {
 	in    io.Reader
 	out   io.Writer
 	isTTY bool // stdin is a terminal, so questions and logins are possible
+	inVM  bool // the host is the Lima VM on a Mac, which users take for the Mac itself
+
+	supported []harness.Harness
 
 	status  func(harness.ID) harness.HostStatus
 	install func(io.Writer, harness.ID) error
 	login   func(io.Writer, harness.ID) error
+	readKey func(prompt string) (string, error) // masked input
 
-	baseImageExists  func() (bool, error)
-	containers       func() (running, stopped []string, err error)
-	removeCodexLogin func(ctx context.Context, container string) (bool, error)
+	baseImageExists   func() (bool, error)
+	containers        func() (running, stopped []string, err error)
+	removeCopiedLogin func(ctx context.Context, container string, id harness.ID) (bool, error)
 }
 
 func newHarnessSetup(ctx context.Context) *harnessSetup {
 	return &harnessSetup{
-		ctx:     ctx,
-		in:      os.Stdin,
-		out:     cobraOut(),
-		isTTY:   isTerminal(os.Stdin),
-		status:  harness.Host,
-		install: harness.InstallHost,
+		ctx:       ctx,
+		in:        os.Stdin,
+		out:       cobraOut(),
+		isTTY:     isTerminal(os.Stdin),
+		inVM:      lima.IsGuest(),
+		supported: harness.All(),
+		status:    harness.Host,
+		install:   harness.InstallHost,
 		login: func(out io.Writer, id harness.ID) error {
 			if id == harness.Claude {
 				return claudeSetupToken(out)
 			}
 			return harness.LoginHost(out, id)
 		},
+		readKey: func(prompt string) (string, error) {
+			return readSecret(os.Stdin, cobraOut(), cobraOutErr(), prompt)
+		},
 		baseImageExists: func() (bool, error) {
 			return incus.ImageAliasExists(devcontainer.AhjoBaseAlias)
 		},
-		containers:       ahjoContainers,
-		removeCodexLogin: removeCopiedCodexLogin,
+		containers: ahjoContainers,
+		removeCopiedLogin: func(ctx context.Context, container string, id harness.ID) (bool, error) {
+			return removeCopiedLogins(ctx, container, id)
+		},
 	}
 }
 
@@ -66,7 +78,8 @@ func newHarnessCmd() *cobra.Command {
 		Short: "Choose which coding agents ahjo containers get, and log in to them",
 		Long: `ahjo can run several coding agents ("harnesses") side by side in each
 container. You log in once per agent on the host (on macOS, the Lima VM), and
-ahjo passes that login to the containers of every repo.
+ahjo passes that login to the containers of every repo. OpenCode needs only
+provider API keys, which "ahjo harness login opencode" asks for.
 
 Claude Code is always enabled. Supported: ` + strings.Join(harnessIDs(), ", ") + `.
 See docs/HARNESSES.md.`,
@@ -135,16 +148,34 @@ func saveHarness(id harness.ID, enabled bool) error {
 }
 
 // confirm asks a yes/no question. Enter means def; end of input means no.
-//
-// It reads byte by byte so that nothing typed ahead for a later question or a
-// child process (the login) is swallowed by a buffer. Ctrl-C only cancels ctx,
-// it doesn't interrupt a blocked read, hence the goroutine.
 func (s *harnessSetup) confirm(question string, def bool) (bool, error) {
 	hint := "[y/N]"
 	if def {
 		hint = "[Y/n]"
 	}
-	fmt.Fprintf(s.out, "  %s %s ", question, hint)
+	line, err := s.readAnswer(question + " " + hint)
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch strings.ToLower(line) {
+	case "":
+		return def, nil
+	case "y", "yes":
+		return true, nil
+	}
+	return false, nil
+}
+
+// readAnswer prints prompt and returns the line typed, trimmed.
+//
+// It reads byte by byte so that nothing typed ahead for a later question or a
+// child process (the login) is swallowed by a buffer. Ctrl-C only cancels ctx,
+// it doesn't interrupt a blocked read, hence the goroutine.
+func (s *harnessSetup) readAnswer(prompt string) (string, error) {
+	fmt.Fprintf(s.out, "  %s ", prompt)
 
 	type answer struct {
 		line string
@@ -158,22 +189,12 @@ func (s *harnessSetup) confirm(question string, def bool) (bool, error) {
 	select {
 	case <-s.ctx.Done():
 		fmt.Fprintln(s.out)
-		return false, initflow.ErrAborted
+		return "", initflow.ErrAborted
 	case a := <-done:
 		if a.err != nil {
 			fmt.Fprintln(s.out)
-			if errors.Is(a.err, io.EOF) {
-				return false, nil
-			}
-			return false, a.err
 		}
-		switch strings.ToLower(strings.TrimSpace(a.line)) {
-		case "":
-			return def, nil
-		case "y", "yes":
-			return true, nil
-		}
-		return false, nil
+		return strings.TrimSpace(a.line), a.err
 	}
 }
 
@@ -206,6 +227,10 @@ func describeHost(st harness.HostStatus) string {
 
 func hostState(st harness.HostStatus) string {
 	switch {
+	case st.KeysOnly && st.LoggedIn:
+		return "API keys saved"
+	case st.KeysOnly:
+		return "no API keys saved"
 	case !st.Installed && !st.LoggedIn:
 		return "not installed"
 	case !st.Installed:
@@ -228,7 +253,7 @@ func (s *harnessSetup) chooseStep(selected []harness.ID, hasSelection bool) init
 			return nil, err
 		}
 		var out []harness.Harness
-		for _, h := range harness.All() {
+		for _, h := range s.supported {
 			if hasHarness(enabled, h.ID) || (hasSelection && !slices.Contains(selected, h.ID)) {
 				continue
 			}
@@ -272,6 +297,9 @@ func (s *harnessSetup) chooseStep(selected []harness.ID, hasSelection bool) init
 					return err
 				}
 				fmt.Fprintf(s.out, "  → enabled %s\n", h.Name)
+				if hasSelection { // otherwise the question said so
+					s.noteRisk(h)
+				}
 			}
 			s.noteExistingImage(todo)
 			return nil
@@ -287,20 +315,43 @@ func harnessNames(hs []harness.Harness) string {
 	return strings.Join(names, ", ")
 }
 
-func (s *harnessSetup) askHarnesses(todo []harness.Harness) ([]harness.Harness, error) {
-	names := harnessNames(todo)
-	fmt.Fprintf(s.out, `
-  ahjo can run several coding agents side by side in every container.
+func (s *harnessSetup) noteRisk(h harness.Harness) {
+	if h.Risk != "" {
+		fmt.Fprintf(s.out, "    %s\n", strings.ReplaceAll(h.Risk, "\n", "\n    "))
+	}
+}
 
+func isKeysOnly(h harness.Harness) bool { return h.KeysOnly }
+
+func (s *harnessSetup) askHarnesses(todo []harness.Harness) ([]harness.Harness, error) {
+	withLogin := slices.DeleteFunc(slices.Clone(todo), isKeysOnly)
+	fmt.Fprint(s.out, "\n  ahjo can run several coding agents side by side in every container.\n")
+	if len(withLogin) > 0 {
+		fmt.Fprintf(s.out, `
   To use %s, you log in once on this host, and ahjo passes that login to
   the containers of every repo. You never have to log in per repo or per
   container. Logging in, and renewing the login later, needs the agent's CLI
   here too, so ahjo installs it on this host if it is missing.
+`, harnessNames(withLogin))
+	}
+	if keys := harnessNames(slices.DeleteFunc(slices.Clone(todo), func(h harness.Harness) bool { return !h.KeysOnly })); keys != "" {
+		fmt.Fprintf(s.out, `
+  %s only needs API keys. ahjo asks for them once and forwards them to the
+  containers of every repo. Nothing is installed on this host for it.
+`, keys)
+	}
+	if s.inVM {
+		fmt.Fprint(s.out, `
+  "This host" is ahjo's Linux VM, not your Mac. Agents and logins on the Mac
+  are separate: ahjo neither uses nor changes them.
 
-  Found on this host:
-`, names)
+  Found in the VM:
+`)
+	} else {
+		fmt.Fprint(s.out, "\n  Found on this host:\n")
+	}
 	status := map[harness.ID]harness.HostStatus{}
-	for _, h := range harness.All() {
+	for _, h := range s.supported {
 		if h.ID == harness.Claude {
 			fmt.Fprintf(s.out, "    ✓ %-14s always enabled\n", h.Name)
 			continue
@@ -308,7 +359,7 @@ func (s *harnessSetup) askHarnesses(todo []harness.Harness) ([]harness.Harness, 
 		st := s.status(h.ID)
 		status[h.ID] = st
 		mark := "–"
-		if st.Installed {
+		if st.Installed && (st.LoggedIn || !st.KeysOnly) {
 			mark = "✓"
 		}
 		fmt.Fprintf(s.out, "    %s %-14s %s\n", mark, h.Name, describeHost(st))
@@ -323,8 +374,12 @@ func (s *harnessSetup) askHarnesses(todo []harness.Harness) ([]harness.Harness, 
 		def := false
 		if st := status[h.ID]; st.Installed {
 			question = "Use " + h.Name + " in ahjo containers?"
-			def = !st.ReplacesLogin
+			def = !st.ReplacesLogin && h.Risk == ""
 		}
+		if h.KeysOnly {
+			question, def = "Enable "+h.Name+"?", false
+		}
+		s.noteRisk(h)
 		if status[h.ID].ReplacesLogin {
 			fmt.Fprintf(s.out, "  ahjo can't pass your existing %s login to containers. Using %s here means replacing it;\n"+
 				"  ahjo asks again before doing that.\n", h.Name, h.Name)
@@ -364,12 +419,16 @@ func (s *harnessSetup) noteExistingImage(added []harness.Harness) {
 // is required.
 func (s *harnessSetup) setupSteps() []initflow.Step {
 	var steps []initflow.Step
-	for _, h := range harness.All() {
+	for _, h := range s.supported {
 		if h.ID == harness.Claude {
 			continue
 		}
+		title := "Set up " + h.Name + " on this host (install and log in)"
+		if h.KeysOnly {
+			title = "Set up " + h.Name + " (provider API keys)"
+		}
 		steps = append(steps, initflow.Step{
-			Title:     "Set up " + h.Name + " on this host (install and log in)",
+			Title:     title,
 			NoConfirm: true, // already agreed to in chooseStep
 			Skip: func() (bool, string, error) {
 				enabled, _, err := loadHarnesses()
@@ -380,12 +439,20 @@ func (s *harnessSetup) setupSteps() []initflow.Step {
 					return true, "not enabled", nil
 				}
 				if st := s.status(h.ID); st.Installed && st.LoggedIn {
-					return true, describeHost(st), nil
+					reason := describeHost(st)
+					if hint := harness.FirstRunHint(h.ID); hint != "" {
+						reason += "\n  → " + hint
+					}
+					return true, reason, nil
 				}
 				return false, "", nil
 			},
 			Action: func(io.Writer) error {
-				if err := s.setUp(h); err != nil {
+				err := s.setUp(h)
+				if s.ctx.Err() != nil || errors.Is(err, initflow.ErrAborted) {
+					return initflow.ErrAborted // Ctrl-C stops init, not just this step
+				}
+				if err != nil {
 					fmt.Fprintf(s.out, "  warn: %v\n  → %s is not ready yet; continuing. Try again with: ahjo harness login %s\n", err, h.Name, h.ID)
 				}
 				return nil
@@ -401,7 +468,12 @@ func (s *harnessSetup) setUp(h harness.Harness) error {
 		return err
 	}
 	if s.status(h.ID).LoggedIn {
-		fmt.Fprintf(s.out, "  → using the existing %s login\n", h.Name)
+		what := "login"
+		if h.KeysOnly {
+			what = "API keys"
+		}
+		fmt.Fprintf(s.out, "  → using the existing %s %s\n", h.Name, what)
+		s.firstRunHint(h)
 		return nil
 	}
 	if !s.isTTY {
@@ -441,10 +513,20 @@ func (s *harnessSetup) logIn(h harness.Harness) (bool, error) {
 			return false, nil
 		}
 	}
+	if h.KeysOnly {
+		return s.askAPIKeys()
+	}
 	if err := s.login(s.out, h.ID); err != nil {
 		return false, err
 	}
+	s.firstRunHint(h)
 	return true, nil
+}
+
+func (s *harnessSetup) firstRunHint(h harness.Harness) {
+	if hint := harness.FirstRunHint(h.ID); hint != "" {
+		fmt.Fprintf(s.out, "  → %s\n", hint)
+	}
 }
 
 func (s *harnessSetup) ensureInstalled(h harness.Harness) error {
@@ -462,7 +544,7 @@ func (s *harnessSetup) list() error {
 	}
 	tw := tabwriter.NewWriter(s.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tNAME\tENABLED\tHOST\tNOTE")
-	for _, h := range harness.All() {
+	for _, h := range s.supported {
 		st := s.status(h.ID)
 		on := "no"
 		if hasHarness(enabled, h.ID) {
@@ -501,7 +583,12 @@ func (s *harnessSetup) enableCommand(h harness.Harness) error {
 		if err := saveHarness(h.ID, true); err != nil {
 			return err
 		}
-		fmt.Fprintf(s.out, "Enabled %s. Its login is passed to the containers of every repo.\n", h.Name)
+		what := "login is"
+		if h.KeysOnly {
+			what = "API keys are"
+		}
+		fmt.Fprintf(s.out, "Enabled %s. Its %s passed to the containers of every repo.\n", h.Name, what)
+		s.noteRisk(h)
 		s.noteExistingImage([]harness.Harness{h})
 	}
 	if err := s.setUp(h); err != nil {
@@ -523,7 +610,9 @@ func (s *harnessSetup) loginCommand(h harness.Harness) error {
 	if done, err := s.logIn(h); err != nil || !done {
 		return err
 	}
-	fmt.Fprintf(s.out, "Logged in to %s.\n", h.Name)
+	if !h.KeysOnly {
+		fmt.Fprintf(s.out, "Logged in to %s.\n", h.Name)
+	}
 	enabled, _, err := loadHarnesses()
 	if err != nil {
 		return err
@@ -541,12 +630,16 @@ func (s *harnessSetup) disableCommand(h harness.Harness) error {
 	if err := saveHarness(h.ID, false); err != nil {
 		return err
 	}
+	if h.KeysOnly {
+		return s.disableAPIKeys(h)
+	}
 	fmt.Fprintf(s.out, "Disabled %s. ahjo no longer passes its login to containers.\n"+
 		"Existing containers keep the %s and login they already have. The login on this host is unchanged.\n", h.Name, h.Name)
-	if h.ID != harness.Codex {
+	copied, ok := copiedLogins[h.ID]
+	if !ok {
 		return nil
 	}
-	fmt.Fprintln(s.out, "Copied logins expire within 10 days. Deleting a copy doesn't revoke it before that.")
+	fmt.Fprintln(s.out, copied.lifetime)
 	running, stopped, err := s.containers()
 	if err != nil {
 		fmt.Fprintf(s.out, "warn: could not list containers that may hold a copied login: %v\n", err)
@@ -569,7 +662,7 @@ func (s *harnessSetup) disableCommand(h harness.Harness) error {
 	failed := 0
 	for _, c := range running {
 		result := "nothing to remove (no login, or one ahjo didn't copy)"
-		removed, err := s.removeCodexLogin(s.ctx, c)
+		removed, err := s.removeCopiedLogin(s.ctx, c, h.ID)
 		switch {
 		case err != nil:
 			failed++
@@ -617,51 +710,12 @@ func ahjoContainers() (running, stopped []string, err error) {
 	return running, stopped, nil
 }
 
-const containerCodexAuth = "/home/ubuntu/.codex/auth.json"
-
-// removeCopiedCodexLoginScript deletes the auth.json at $1 only if it is a copy
-// ahjo made: refresh_token is exactly "" and there is no API key. A missing or
-// null refresh_token is not the same: an API-key login has no tokens at all,
-// and is the user's own. ahjo never writes through a symlink, so whatever is
-// behind one isn't its copy either. Prints one word, never file contents, and
-// drops jq's errors because they can quote them.
-const removeCopiedCodexLoginScript = `
-if [ -L "$1" ] || [ -L "$(dirname "$1")" ]; then echo kept
-elif [ ! -e "$1" ]; then echo absent
-elif ! command -v jq >/dev/null 2>&1; then echo nojq
-elif jq -e '.tokens.refresh_token == "" and ((.OPENAI_API_KEY // "") == "")' "$1" >/dev/null 2>&1; then
-	rm -f -- "$1" && echo removed
-else echo kept
-fi`
-
-// removeCopiedCodexLogin deletes the Codex login ahjo copied into a running
-// container and reports whether there was one. The user's own login is kept.
-func removeCopiedCodexLogin(ctx context.Context, container string) (removed bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, harnessExecTimeout)
-	defer cancel()
-	// As ubuntu, not root: the path is under a directory container code controls.
-	out, err := incus.ExecInputContext(ctx, container, 1000, nil, nil,
-		"sh", "-c", removeCopiedCodexLoginScript, "sh", containerCodexAuth)
-	if err != nil {
-		return false, err
-	}
-	switch strings.TrimSpace(string(out)) {
-	case "removed":
-		return true, nil
-	case "absent", "kept":
-		return false, nil
-	case "nojq":
-		return false, errors.New("jq is not installed, so ahjo can't tell whose Codex login it is")
-	}
-	return false, errors.New("unexpected answer from the container")
-}
-
 // updateStep refreshes the host CLIs of enabled harnesses other than Claude.
 // A failure only warns: the installed version keeps working.
 func (s *harnessSetup) updateStep() initflow.Step {
 	others := func() ([]harness.Harness, error) {
 		enabled, _, err := loadHarnesses()
-		return slices.DeleteFunc(enabled, func(h harness.Harness) bool { return h.ID == harness.Claude }), err
+		return slices.DeleteFunc(enabled, func(h harness.Harness) bool { return h.ID == harness.Claude || h.KeysOnly }), err
 	}
 	return initflow.Step{
 		Title:      "Refresh the other enabled coding agents on this host",
@@ -672,7 +726,7 @@ func (s *harnessSetup) updateStep() initflow.Step {
 			if err != nil {
 				return false, "", err
 			}
-			return len(hs) == 0, "none enabled", nil
+			return len(hs) == 0, "none enabled that has a CLI here", nil
 		},
 		Action: func(io.Writer) error {
 			hs, err := others()
