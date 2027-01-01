@@ -21,9 +21,9 @@ type keymap struct {
 
 	// Contextual: when a container is selected (in the containers column
 	// or in the details pane showing that container's info).
-	CopyClaudeCmd, CopyShellCmd key.Binding
-	StartStop                   key.Binding
-	OpenIDE                     key.Binding
+	RunAgent, CopyShellCmd key.Binding
+	StartStop              key.Binding
+	OpenIDE                key.Binding
 }
 
 func newKeymap() keymap {
@@ -49,9 +49,9 @@ func newKeymap() keymap {
 		ToggleMirror: key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "toggle mirror")),
 		Forward:      key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "forward host port")),
 
-		CopyClaudeCmd: key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "run `ahjo claude`")),
-		CopyShellCmd:  key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "run `ahjo shell`")),
-		StartStop:     key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "start/stop")),
-		OpenIDE:       key.NewBinding(key.WithKeys("i"), key.WithHelp("i", "ide")),
+		RunAgent:     key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "run agent")),
+		CopyShellCmd: key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "run `ahjo shell`")),
+		StartStop:    key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "start/stop")),
+		OpenIDE:      key.NewBinding(key.WithKeys("i"), key.WithHelp("i", "ide")),
 	}
 }

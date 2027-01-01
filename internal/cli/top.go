@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -9,9 +11,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/incus"
 	"github.com/lasselaakkonen/ahjo/internal/lockfile"
 	"github.com/lasselaakkonen/ahjo/internal/mirror"
+	"github.com/lasselaakkonen/ahjo/internal/paths"
 	"github.com/lasselaakkonen/ahjo/internal/ports"
 	"github.com/lasselaakkonen/ahjo/internal/registry"
 	"github.com/lasselaakkonen/ahjo/internal/tui/top"
@@ -208,7 +212,24 @@ func loadSnapshotInVM() (top.Snapshot, error) {
 		snap.MirrorSlug = ms.Slug
 		snap.MirrorAlive = !ms.Stopping && mirror.DaemonAlive()
 	}
+
+	snap.Harnesses, snap.LastHarness = harnessesForTop()
 	return snap, nil
+}
+
+// harnessesForTop returns the rows of the TUI's harness picker and the harness
+// launched most recently ("" when none was). Runs on every tick, so it only
+// reads small files. A broken config.toml gives the Claude-only default, and
+// warnings are dropped because they would land on top of the TUI; the launch
+// itself reports both.
+func harnessesForTop() ([]top.Harness, harness.ID) {
+	enabled, _ := loadEnabledHarnesses(io.Discard)
+	rows := make([]top.Harness, len(enabled))
+	for i, h := range enabled {
+		rows[i] = top.Harness{ID: h.ID, Name: h.Name, LoggedIn: harness.LoggedIn(h.ID)}
+	}
+	last, _ := os.ReadFile(paths.LastHarnessPath())
+	return rows, harness.ID(strings.TrimSpace(string(last)))
 }
 
 func hostStatusForTop() top.HostStatus {

@@ -22,6 +22,8 @@ func (m *model) View() tea.View {
 		// no overlay
 	case inputIDE:
 		rightContent = m.idePickerBlock()
+	case inputHarness:
+		rightContent = m.harnessPickerBlock()
 	case inputRunTarget:
 		rightContent = m.runTargetPickerBlock()
 	default:
@@ -127,6 +129,35 @@ func (m *model) inputBlock() string {
 	return strings.Join([]string{title, "", m.input.View(), "", hint}, "\n")
 }
 
+// harnessPickerBlock renders the inputHarness overlay: a ▸-marked list of the
+// enabled harnesses, noting which one was launched last and which have no
+// login to pass on.
+func (m *model) harnessPickerBlock() string {
+	title := detailTitle.Render("run agent · " + m.harnessPickerAlias)
+	hint := detailLabel.Render("↑/↓ pick · enter to continue · esc to cancel")
+	lines := make([]string, 0, len(m.harnessPickerRows))
+	for i, h := range m.harnessPickerRows {
+		caret := "  "
+		style := detailValue
+		if i == m.harnessPickerIdx {
+			caret = "▸ "
+			style = detailTitle
+		}
+		label := h.Name
+		if h.ID == m.harnessPickerLast {
+			label += "  (last used)"
+		}
+		if !h.LoggedIn {
+			label += "  (not logged in)"
+		}
+		lines = append(lines, style.Render(caret+label))
+	}
+	parts := []string{title, ""}
+	parts = append(parts, lines...)
+	parts = append(parts, "", hint)
+	return strings.Join(parts, "\n")
+}
+
 // runTargetPickerBlock renders the inputRunTarget overlay: a ▸-marked list
 // of detected terminal emulators (the current one tagged "(current)" and
 // noted as opening a new tab) followed by a sentinel "copy to clipboard"
@@ -217,7 +248,7 @@ func (m *model) renderFooter() string {
 	case focusContainers, focusDetails:
 		bindings = append(bindings, m.keys.NewContainer, m.keys.RemoveContainer)
 		if selectedBranch(m.containers) != nil {
-			bindings = append(bindings, m.keys.StartStop, m.keys.ToggleExpose, m.keys.ToggleMirror, m.keys.Forward, m.keys.CopyClaudeCmd, m.keys.CopyShellCmd, m.keys.OpenIDE)
+			bindings = append(bindings, m.keys.StartStop, m.keys.ToggleExpose, m.keys.ToggleMirror, m.keys.Forward, m.keys.RunAgent, m.keys.CopyShellCmd, m.keys.OpenIDE)
 		}
 	}
 	bindings = append(bindings, m.keys.Submit, m.keys.Refresh, m.keys.Quit)

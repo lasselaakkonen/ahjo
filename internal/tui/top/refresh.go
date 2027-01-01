@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/ports"
 	"github.com/lasselaakkonen/ahjo/internal/registry"
 )
@@ -45,6 +46,20 @@ type Snapshot struct {
 	Host             HostStatus           `json:"-"`
 	MirrorSlug       string               `json:"mirror_slug,omitempty"`
 	MirrorAlive      bool                 `json:"mirror_alive"`
+	// Harnesses are the enabled coding agents in display order. Empty when the
+	// in-VM ahjo predates the field, which means Claude only.
+	Harnesses []Harness `json:"harnesses,omitempty"`
+	// LastHarness is the harness launched most recently in any repo. It may be
+	// empty, or name one that is no longer enabled.
+	LastHarness harness.ID `json:"last_harness,omitempty"`
+}
+
+// Harness is one row of the `a` picker. ID doubles as the `ahjo <id>`
+// subcommand that launches it.
+type Harness struct {
+	ID       harness.ID `json:"id"`
+	Name     string     `json:"name"`
+	LoggedIn bool       `json:"logged_in"`
 }
 
 // Forward is one host→container port forward: the container listens on

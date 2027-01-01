@@ -75,7 +75,7 @@ type IDE struct {
 	Open func(host, path string) error
 }
 
-// Terminal is one row in the run-target picker (presented when `s`/`a` is
+// Terminal is one row in the run-target picker (presented when `h`/`a` is
 // pressed on a selected container). Run spawns the terminal pointed at
 // argv as its initial command; asTab requests a new tab in the running
 // emulator (only meaningful when IsCurrent is true). Launchers fall back

@@ -11,6 +11,8 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 )
 
 // branchStatusStaleness bounds how often we'll re-run `git status` + `gh pr
@@ -65,6 +67,7 @@ const (
 	inputMirrorTarget
 	inputForward
 	inputIDE
+	inputHarness
 	inputRunTarget
 )
 
@@ -251,12 +254,20 @@ type model struct {
 	idePickerHost string
 	idePickerPath string
 
+	// harnessPicker* back the inputHarness picker. All of it is captured when
+	// `a` is pressed, so a snapshot refresh can't move the rows under the
+	// cursor or change the target branch. Reset on cancel/submit.
+	harnessPickerRows  []Harness
+	harnessPickerIdx   int
+	harnessPickerLast  harness.ID
+	harnessPickerAlias string
+
 	// runTargetTerms / runTargetIdx back the inputRunTarget picker
-	// (presented when `s`/`a` is pressed on a selected container).
-	// runTargetSub is "claude" or "shell"; runTargetAlias is the
-	// branch alias the picker was opened against, captured at entry so
-	// the launcher doesn't rely on selection state holding still. Reset
-	// on cancel/submit.
+	// (presented when `h` is pressed on a selected container, or after `a`
+	// has settled on a harness). runTargetSub is "shell" or a harness ID;
+	// runTargetAlias is the branch alias the picker was opened against,
+	// captured at entry so the launcher doesn't rely on selection state
+	// holding still. Reset on cancel/submit.
 	runTargetTerms []Terminal
 	runTargetIdx   int
 	runTargetSub   string

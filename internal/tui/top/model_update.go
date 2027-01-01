@@ -3,12 +3,14 @@ package top
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/lasselaakkonen/ahjo/internal/git"
+	"github.com/lasselaakkonen/ahjo/internal/harness"
 	"github.com/lasselaakkonen/ahjo/internal/registry"
 )
 
@@ -116,6 +118,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.inputMode == inputIDE {
 		return m.handleIDEPickerKey(msg)
 	}
+	if m.inputMode == inputHarness {
+		return m.handleHarnessPickerKey(msg)
+	}
 	if m.inputMode == inputRunTarget {
 		return m.handleRunTargetPickerKey(msg)
 	}
@@ -182,11 +187,11 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case key.Matches(msg, m.keys.StartStop):
 			return m, m.execStartStop()
-		case key.Matches(msg, m.keys.CopyClaudeCmd):
-			m.startRunTargetPicker("claude")
+		case key.Matches(msg, m.keys.RunAgent):
+			m.startHarnessPicker()
 			return m, nil
 		case key.Matches(msg, m.keys.CopyShellCmd):
-			m.startRunTargetPicker("shell")
+			m.startShellPicker()
 			return m, nil
 		case key.Matches(msg, m.keys.OpenIDE):
 			m.startIDEPicker()
@@ -226,8 +231,8 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // textInputActive reports whether a prompt backed by m.input is currently
-// capturing input. The inputIDE / inputRunTarget pickers are list-style
-// selection (no m.input), so they're deliberately excluded — pasted text
+// capturing input. The inputIDE / inputHarness / inputRunTarget pickers are
+// list-style selection (no m.input), so they're deliberately excluded — pasted text
 // means nothing to them.
 func (m *model) textInputActive() bool {
 	switch m.inputMode {
@@ -287,6 +292,10 @@ func (m *model) cancelInput() {
 	m.idePickerIdx = 0
 	m.idePickerHost = ""
 	m.idePickerPath = ""
+	m.harnessPickerRows = nil
+	m.harnessPickerIdx = 0
+	m.harnessPickerLast = ""
+	m.harnessPickerAlias = ""
 	m.runTargetTerms = nil
 	m.runTargetIdx = 0
 	m.runTargetSub = ""
@@ -457,18 +466,83 @@ func (m *model) setFocus(f focus) {
 	*m.contFocused = f == focusContainers
 }
 
-// startRunTargetPicker enters inputRunTarget mode for the currently selected
-// branch and the given subcommand ("claude" or "shell"). Captures the
-// branch alias at entry so the picker isn't affected by later list moves.
-// When no branch is selected, flashes without switching modes — mirrors
-// startIDEPicker's behaviour. The picker always renders a "copy to
-// clipboard" entry, so an empty Terminals() result is fine.
-func (m *model) startRunTargetPicker(sub string) {
+// startHarnessPicker enters inputHarness mode for the currently selected
+// branch, with the cursor on the harness launched last, or on Claude when that
+// is unset or no longer enabled. With only one harness enabled there is nothing
+// to ask, so it goes straight to the run-target picker.
+func (m *model) startHarnessPicker() {
 	w := selectedBranch(m.containers)
 	if w == nil {
 		m.flash = "select a container first"
 		return
 	}
+	alias := w.Aliases[0]
+	rows := m.snap.Harnesses
+	switch len(rows) {
+	case 0:
+		m.startRunTargetPicker(string(harness.Claude), alias)
+		return
+	case 1:
+		m.startRunTargetPicker(string(rows[0].ID), alias)
+		return
+	}
+	idx := harnessIndex(rows, m.snap.LastHarness)
+	if idx < 0 {
+		idx = max(harnessIndex(rows, harness.Claude), 0)
+	}
+	m.harnessPickerRows = rows
+	m.harnessPickerIdx = idx
+	m.harnessPickerLast = m.snap.LastHarness
+	m.harnessPickerAlias = alias
+	m.inputMode = inputHarness
+	m.flash = ""
+}
+
+// harnessIndex returns id's row, or -1.
+func harnessIndex(rows []Harness, id harness.ID) int {
+	return slices.IndexFunc(rows, func(h Harness) bool { return h.ID == id })
+}
+
+// handleHarnessPickerKey owns the keypress loop while inputHarness is active.
+// Up/down navigate; enter continues to the run-target picker; esc cancels. All
+// other keys are dropped, as in handleIDEPickerKey.
+func (m *model) handleHarnessPickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, m.keys.Cancel):
+		m.cancelInput()
+	case key.Matches(msg, m.keys.Up):
+		if m.harnessPickerIdx > 0 {
+			m.harnessPickerIdx--
+		}
+	case key.Matches(msg, m.keys.Down):
+		if m.harnessPickerIdx < len(m.harnessPickerRows)-1 {
+			m.harnessPickerIdx++
+		}
+	case key.Matches(msg, m.keys.Submit):
+		id, alias := m.harnessPickerRows[m.harnessPickerIdx].ID, m.harnessPickerAlias
+		m.cancelInput()
+		m.startRunTargetPicker(string(id), alias)
+	}
+	return m, nil
+}
+
+// startShellPicker opens the run-target picker for `ahjo shell` on the
+// currently selected branch.
+func (m *model) startShellPicker() {
+	w := selectedBranch(m.containers)
+	if w == nil {
+		m.flash = "select a container first"
+		return
+	}
+	m.startRunTargetPicker("shell", w.Aliases[0])
+}
+
+// startRunTargetPicker enters inputRunTarget mode for `ahjo <sub> <alias>`,
+// where sub is "shell" or a harness ID. It takes the alias rather than reading
+// the selection, which may have moved since the user picked the branch. The
+// picker always renders a "copy to clipboard" entry, so an empty Terminals()
+// result is fine.
+func (m *model) startRunTargetPicker(sub, alias string) {
 	var terms []Terminal
 	if m.deps.Terminals != nil {
 		terms = m.deps.Terminals()
@@ -476,7 +550,7 @@ func (m *model) startRunTargetPicker(sub string) {
 	m.runTargetTerms = terms
 	m.runTargetIdx = 0
 	m.runTargetSub = sub
-	m.runTargetAlias = w.Aliases[0]
+	m.runTargetAlias = alias
 	m.inputMode = inputRunTarget
 	m.flash = ""
 }

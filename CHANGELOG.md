@@ -7,6 +7,7 @@
 - Containers can run Codex next to Claude Code. `ahjo init` asks whether to use it, `ahjo codex <alias>` launches it, and Claude can call it, for example with `codex exec review --base <branch>`. You log in once on the host (on macOS, inside the Lima VM). ahjo copies that login, without its refresh token, into the containers of every repo when you attach, and renews it on the host. Codex is off until you enable it. See [docs/HARNESSES.md](docs/HARNESSES.md).
 - `ahjo harness list|enable|login|disable` manages coding agents after init, and `ahjo init --harnesses codex` (or `none`) presets the choice for unattended setup.
 - `ahjo update` refreshes the enabled coding agents and builds them into `ahjo-base`, which repos you add later use. `ahjo doctor` warns when an enabled one is not installed or not logged in.
+- `a` on a container in `ahjo top` asks which enabled coding agent to run, starting on the one you launched last from any repo. With only Claude Code enabled it goes straight to the terminal picker, as before.
 - Existing installs: run `ahjo update` once, then `ahjo harness enable codex`. Each existing container installs Codex the next time you attach. To avoid a download per branch, first attach once to the repo's default branch (`ahjo shell <repo>@<default-branch>`): branches created or recreated after that inherit it.
 
 ### Changed (behaviour change)
