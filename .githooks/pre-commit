@@ -13,6 +13,12 @@ fi
 
 cd "$(git rev-parse --show-toplevel)"
 
+# git exports GIT_DIR and friends to hooks, always in a linked worktree. The
+# tests run git in temp repos, and would act on this repository instead:
+# rewrite its config, commit to the current branch.
+# shellcheck disable=SC2046 # a list of names, meant to split
+unset $(git rev-parse --local-env-vars)
+
 step_fail() {
     echo "" >&2
     echo "pre-commit: $1 failed — fix and re-commit" >&2
