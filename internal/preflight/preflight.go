@@ -135,12 +135,20 @@ func checkHarnesses() []Problem {
 // harnessProblem maps one enabled harness's host state to a Problem.
 func harnessProblem(h harness.Harness, st harness.HostStatus, now time.Time) Problem {
 	login := "ahjo harness login " + string(h.ID)
+	needs := "ahjo needs it here to log in"
+	if h.ID == harness.Codex {
+		needs += " and to renew the login"
+	}
 	switch {
+	case h.KeysOnly && !st.LoggedIn:
+		return Problem{Severity: Warn, Title: h.Name + " is enabled but has no saved API keys", Detail: st.Detail, Fix: login}
+	case h.KeysOnly:
+		return Problem{Severity: OK, Title: h.Name + " enabled, API keys saved: " + st.Detail}
 	case !st.Installed:
 		return Problem{
 			Severity: Warn,
 			Title:    h.Name + " is enabled but not installed on this host",
-			Detail:   "ahjo needs it here to log in and to renew the login",
+			Detail:   needs,
 			Fix:      "ahjo harness enable " + string(h.ID),
 		}
 	case !st.LoggedIn:

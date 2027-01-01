@@ -36,7 +36,13 @@ func newFakeHost(t *testing.T, tty bool, input string) *fakeHost {
 	f := &fakeHost{out: &bytes.Buffer{}}
 	f.harnessSetup = &harnessSetup{
 		ctx: context.Background(), in: strings.NewReader(input), out: f.out, isTTY: tty,
-		status: func(harness.ID) harness.HostStatus { return f.st },
+		// Most tests are about one optional agent; others widen this.
+		supported: resolved("codex"),
+		status:    func(harness.ID) harness.HostStatus { return f.st },
+		readKey: func(string) (string, error) {
+			t.Error("readKey called")
+			return "", io.EOF
+		},
 		install: func(_ io.Writer, id harness.ID) error {
 			f.calls = append(f.calls, "install "+string(id))
 			if f.installErr == nil {
@@ -53,8 +59,8 @@ func newFakeHost(t *testing.T, tty bool, input string) *fakeHost {
 		},
 		baseImageExists: func() (bool, error) { return false, nil },
 		containers:      func() (running, stopped []string, err error) { return nil, nil, nil },
-		removeCodexLogin: func(context.Context, string) (bool, error) {
-			t.Error("removeCodexLogin called")
+		removeCopiedLogin: func(context.Context, string, harness.ID) (bool, error) {
+			t.Error("removeCopiedLogin called")
 			return false, nil
 		},
 	}
@@ -321,7 +327,10 @@ func TestDisableCommand(t *testing.T) {
 				return []string{"ahjo-a", "ahjo-b"}, []string{"ahjo-off"}, nil
 			}
 			var got []string
-			f.removeCodexLogin = func(_ context.Context, name string) (bool, error) {
+			f.removeCopiedLogin = func(_ context.Context, name string, id harness.ID) (bool, error) {
+				if id != harness.Codex {
+					t.Errorf("removing the login of %s", id)
+				}
 				got = append(got, name)
 				return true, nil
 			}
@@ -558,6 +567,22 @@ func TestDescribeHost(t *testing.T) {
 	} {
 		if got := describeHost(st); got != want {
 			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+// On a Mac "this host" reads as the Mac, where the agents may well be installed.
+func TestInitNamesTheVM(t *testing.T) {
+	for _, inVM := range []bool{true, false} {
+		f := newFakeHost(t, true, "n\n")
+		f.inVM = inVM
+		f.runInit(t, "")
+		out := f.out.String()
+		if got := strings.Contains(out, "not your Mac") && strings.Contains(out, "Found in the VM:"); got != inVM {
+			t.Errorf("inVM=%v: VM named = %v in:\n%s", inVM, got, out)
+		}
+		if got := strings.Contains(out, "Found on this host:"); got == inVM {
+			t.Errorf("inVM=%v: wrong heading in:\n%s", inVM, out)
 		}
 	}
 }

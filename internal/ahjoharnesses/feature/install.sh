@@ -23,28 +23,45 @@ as_user() {
         HOME="$_REMOTE_USER_HOME" USER="$_REMOTE_USER" LOGNAME="$_REMOTE_USER" "$@"
 }
 
-install_codex() {
-    local bin="$_REMOTE_USER_HOME/.local/bin/codex"
-    # Skip the large download when the user already installed it themselves and
-    # only the link is missing.
+# install_vendor <id> <binary>: runs the official installer unless the user
+# already installed the agent there and only the link is missing, which saves a
+# large download. Then links it: `incus exec` and Claude's shells don't source
+# ~/.profile, and following the installer's path keeps self-updates working.
+install_vendor() {
+    local id="$1" bin="$2"
+    # The script goes in as an argument because the user can't enter the
+    # root-owned Feature dir.
     if ! as_user test -x "$bin"; then
-        as_user bash -lc "$(cat "$here/codex-install.sh")"
+        as_user bash -lc "$(cat "$here/vendor-install.sh")" vendor-install "$id"
     fi
     if ! as_user test -x "$bin"; then
-        echo "ahjo-harnesses: codex installer did not produce $bin" >&2
+        echo "ahjo-harnesses: $id installer did not produce $bin" >&2
         exit 1
     fi
-    # Same reason as claude: `incus exec` and Claude's shells don't source
-    # ~/.profile, and following the installer's path keeps self-updates working.
-    ln -sfn "$bin" /usr/local/bin/codex
+    ln -sfn "$bin" "/usr/local/bin/$id"
+}
+
+install_codex() {
+    install_vendor codex "$_REMOTE_USER_HOME/.local/bin/codex"
     # Fed on stdin so the user needs no access to the root-owned Feature dir.
     as_user bash -s < "$here/codex-config.sh"
+}
+
+install_agy() {
+    install_vendor agy "$_REMOTE_USER_HOME/.local/bin/agy"
+    as_user bash -s < "$here/agy-config.sh"
+}
+
+install_opencode() {
+    install_vendor opencode "$_REMOTE_USER_HOME/.opencode/bin/opencode"
 }
 
 for id in ${HARNESSES//,/ }; do
     case "$id" in
         claude) ;;
         codex) install_codex ;;
+        agy) install_agy ;;
+        opencode) install_opencode ;;
         *)
             echo "ahjo-harnesses: no installer for harness '$id'" >&2
             exit 1

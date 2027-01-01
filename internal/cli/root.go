@@ -22,6 +22,8 @@ func NewRoot(version string) *cobra.Command {
 		newShellCmd(),
 		newClaudeCmd(),
 		newCodexCmd(),
+		newAgyCmd(),
+		newOpencodeCmd(),
 		newIDECmd(),
 		newSSHCmd(),
 		newExposeCmd(),

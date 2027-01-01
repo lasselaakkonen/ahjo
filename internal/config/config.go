@@ -48,6 +48,11 @@ type Config struct {
 	// ["claude", "codex"]. Resolve it with harness.Resolve: Claude is always
 	// enabled, and an absent list means Claude only. In-VM/host side only.
 	Harnesses []string `toml:"harnesses,omitempty"`
+	// OpencodeEnv names the variables holding opencode's provider API keys,
+	// forwarded into every container while opencode is enabled. Names only: the
+	// values live in ~/.ahjo/.env. Filter it with harness.OpencodeEnv, which
+	// refuses names that would affect the other agents.
+	OpencodeEnv []string `toml:"opencode_env,omitempty"`
 }
 
 // NetworkConfig is the [network] section of config.toml.

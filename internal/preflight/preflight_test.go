@@ -97,6 +97,18 @@ func TestHarnessProblem(t *testing.T) {
 	}
 }
 
+func TestHarnessProblemOpencode(t *testing.T) {
+	h, _ := harness.Get(harness.Opencode)
+	p := harnessProblem(h, harness.HostStatus{KeysOnly: true, Installed: true}, time.Now())
+	if p.Severity != Warn || !strings.Contains(p.Title, "no saved API keys") || p.Fix != "ahjo harness login opencode" {
+		t.Errorf("no keys: %+v", p)
+	}
+	p = harnessProblem(h, harness.HostStatus{KeysOnly: true, Installed: true, LoggedIn: true, Detail: "A_KEY"}, time.Now())
+	if p.Severity != OK || !strings.Contains(p.Title, "A_KEY") || strings.Contains(p.Title, "installed") {
+		t.Errorf("keys: %+v", p)
+	}
+}
+
 // Only enabled and unknown names produce rows, so Claude-only users see no
 // change in doctor.
 func TestCheckHarnessesRows(t *testing.T) {

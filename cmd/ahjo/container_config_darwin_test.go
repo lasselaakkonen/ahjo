@@ -42,6 +42,8 @@ func TestStageContainerConfigPaths_LeavesIdentifiersAlone(t *testing.T) {
 		{"repo", "add", "https://github.com/x/y.git", "--container-config", "bare"},
 		{"claude", "x/y@main"},
 		{"codex", "x/y@main"},
+		{"agy", "x/y@main"},
+		{"opencode", "x/y@main"},
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

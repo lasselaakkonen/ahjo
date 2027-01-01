@@ -13,6 +13,10 @@ import (
 	"golang.org/x/term"
 )
 
+// ErrInterrupted is returned by Read on Ctrl-C, which raises no signal in raw
+// mode.
+var ErrInterrupted = errors.New("interrupted")
+
 // Read reads a line from in, echoing `*` per byte to out. The caller is
 // expected to have already printed the prompt and to print a trailing newline
 // after Read returns. Returns the raw (untrimmed) bytes typed before
@@ -50,7 +54,7 @@ func Read(in *os.File, out io.Writer) (string, error) {
 		case '\r', '\n':
 			return string(buf), nil
 		case 0x03:
-			return "", errors.New("interrupted")
+			return "", ErrInterrupted
 		case 0x04:
 			if len(buf) == 0 {
 				return "", io.EOF

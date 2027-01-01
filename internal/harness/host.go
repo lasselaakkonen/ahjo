@@ -35,8 +35,10 @@ func onPath(binary string) bool {
 // HostStatus is what init, `ahjo harness list` and doctor show about a
 // harness on the host (the machine running Incus).
 type HostStatus struct {
-	Installed bool
-	LoggedIn  bool      // a login ahjo can pass to containers exists
+	Installed bool // nothing to install here; always true with KeysOnly
+	LoggedIn  bool // a login, or with KeysOnly an API key, that ahjo can pass to containers exists
+	// KeysOnly mirrors Harness.KeysOnly: there is no host CLI to talk about.
+	KeysOnly  bool
 	ExpiresAt time.Time // zero when unknown or not applicable
 	Detail    string    // short human explanation; never contains a secret
 	// ReplacesLogin means LoginHost would overwrite a login that ahjo can't
@@ -54,7 +56,12 @@ func Host(id ID) HostStatus {
 	if !ok {
 		return HostStatus{Detail: "unknown harness"}
 	}
-	return hostStatus(h, onPath(h.Binary))
+	st := hostStatus(h, onPath(h.Binary))
+	// Kept out of hostStatus, which only reads files: this starts agy.
+	if id == Agy && st.Installed && !st.LoggedIn && agyKeyringLogin() {
+		st.Detail = agyKeyringDetail
+	}
+	return st
 }
 
 // LoggedIn is Host's LoggedIn without the login shell, cheap enough for
@@ -78,6 +85,10 @@ func hostStatus(h Harness, installed bool) HostStatus {
 		}
 	case Codex:
 		codexHostStatus(&st)
+	case Agy:
+		agyHostStatus(&st)
+	case Opencode:
+		opencodeHostStatus(&st)
 	}
 	if !st.Installed && st.Detail == "" {
 		st.Detail = "not installed"
@@ -134,6 +145,10 @@ func InstallHost(out io.Writer, id ID) error {
 		script = "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"
 	case Codex:
 		script = "set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"
+	case Agy:
+		// The installer does nothing when agy exists, hence `agy update`.
+		script = "set -o pipefail; if command -v agy >/dev/null 2>&1; then agy update; " +
+			"else curl -fsSL https://antigravity.google/cli/install.sh | bash; fi"
 	default:
 		return fmt.Errorf("no host installer for %s", h.Name)
 	}
@@ -146,16 +161,21 @@ func InstallHost(out io.Writer, id ID) error {
 	return nil
 }
 
-// LoginHost runs h's interactive, browserless login on this host.
+// LoginHost runs h's interactive, browserless login on this host. KeysOnly
+// harnesses have none.
 func LoginHost(out io.Writer, id ID) error {
 	switch id {
 	case Claude:
 		return errors.New("the Claude Code login is set up by `ahjo init` (its setup-token step)")
 	case Codex:
-	default:
-		return fmt.Errorf("no host login for %q", id)
+		return loginCodex(out)
+	case Agy:
+		return loginAgy(out)
 	}
+	return fmt.Errorf("no host login for %q", id)
+}
 
+func loginCodex(out io.Writer) error {
 	dir, err := codexHome()
 	if err != nil {
 		return err

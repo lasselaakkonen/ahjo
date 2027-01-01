@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/lasselaakkonen/ahjo/internal/ahjocontainer"
+	"github.com/lasselaakkonen/ahjo/internal/harness"
+	"github.com/lasselaakkonen/ahjo/internal/paths"
 )
 
 // Consent gate for customizations.ahjo.forward_env.
@@ -176,11 +178,20 @@ func warnInvalidForwardEnv(w io.Writer, invalid []string) {
 }
 
 // forwardEnvSkip is what branchEnv / refreshHostEnv could not forward: the
-// requested-but-unapproved names (already validated) and the invalid ones.
+// requested-but-unapproved names (already validated), the invalid ones, and
+// those opencode_env may not name.
 type forwardEnvSkip struct {
 	RepoAlias string
 	Pending   []string
 	Invalid   []string
+	Refused   []refusedKey
+}
+
+// refusedKey is a name opencode_env may not hold. ForwardedBy says what puts it
+// in the session anyway, or is empty.
+type refusedKey struct {
+	harness.RefusedName
+	ForwardedBy string
 }
 
 // report prints the invalid-name warnings and the approve hint to w. Callers
@@ -188,6 +199,14 @@ type forwardEnvSkip struct {
 // postStart pass, then the attach) report only once.
 func (s forwardEnvSkip) report(w io.Writer) {
 	warnInvalidForwardEnv(w, s.Invalid)
+	for _, r := range s.Refused {
+		if r.ForwardedBy != "" {
+			fmt.Fprintf(w, "warn: %q doesn't belong in opencode_env in %s: %s. It IS still forwarded, by %s\n",
+				r.Name, paths.ConfigPath(), r.Reason, r.ForwardedBy)
+			continue
+		}
+		fmt.Fprintf(w, "warn: opencode_env in %s: not forwarding %q: %s\n", paths.ConfigPath(), r.Name, r.Reason)
+	}
 	fmt.Fprint(w, forwardEnvHint(s.RepoAlias, s.Pending))
 }
 

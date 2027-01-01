@@ -7,7 +7,7 @@
     "harnesses": {
       "type": "string",
       "default": "",
-      "description": "Comma-separated harness IDs to install, e.g. \"codex\"."
+      "description": "Comma-separated harness IDs to install, e.g. \"codex,agy\"."
     }
   }
 }

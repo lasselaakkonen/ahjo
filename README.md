@@ -117,7 +117,7 @@ ahjo
 2. Add container
 3. Press `a` to open Claude Code
 
-To run Codex as well, see [Coding agents in containers](docs/HARNESSES.md).
+To run Codex, Antigravity or OpenCode as well, see [Coding agents in containers](docs/HARNESSES.md).
 
 #### 4. Edit code with VS Code / Cursor / etc
 
@@ -467,7 +467,7 @@ sudo ln -sf "$PWD/ahjo" /usr/local/bin/ahjo
 
 | Command | What it does |
 | --- | --- |
-| `ahjo init [-y] [--harnesses <list>\|none]` | One-time setup. Mac: Lima + VM, then drop `ahjo-linux-<arch>` into the VM and relay the in-VM bring-up. In VM (or directly on Linux): Incus + `ahjo-base` image (built from `images:ubuntu/24.04` by applying the embedded `ahjo-runtime` devcontainer Feature) + `~/.ahjo/` skeleton. Asks which coding agents to use besides Claude Code, installs them on the host and logs in; on a terminal it asks even with `-y`. `--harnesses codex` enables Codex without asking, `--harnesses none` enables nothing new. Resumable. |
+| `ahjo init [-y] [--harnesses <list>\|none]` | One-time setup. Mac: Lima + VM, then drop `ahjo-linux-<arch>` into the VM and relay the in-VM bring-up. In VM (or directly on Linux): Incus + `ahjo-base` image (built from `images:ubuntu/24.04` by applying the embedded `ahjo-runtime` devcontainer Feature) + `~/.ahjo/` skeleton. Asks which coding agents to use besides Claude Code, installs them on the host and logs in; on a terminal it asks even with `-y`. `--harnesses codex` enables Codex without asking (also `agy`, `opencode`, or a comma-separated list), `--harnesses none` enables nothing new. Resumable. |
 | `ahjo update [-y]` | Refresh in-place. Mac: push the current `ahjo-linux-<arch>` into the VM (no-op if the version already matches). VM: refresh the enabled coding agents, then rebuild the `ahjo-base` image, including those agents, by force-replaying the `ahjo-runtime` Feature on top of the local `ahjo-osbase` mirror of upstream Ubuntu. Run after editing the host binary or the embedded Feature. |
 | `ahjo doctor` | Read-only host check. Reports anything `init` would fix. |
 | `ahjo repo add <git-url> [--as <alias>] [--default-base <branch>] [--container-config <stack\|path>] [--allow-nesting] [--allow-nested-incus] [-y]` | Register a repo: clone it at `/repo` inside a fresh `ahjo-base` container (the COW source for every branch container) and warm-install dependencies. Auto alias is `<owner>/<repo>` from the URL; `--as` adds a second alias. On collision (e.g. github vs gitlab `acme/api`), ahjo suffixes `-2`/`-3`/… `--container-config` picks a bundled stack (`node`/`python`/`go`/`rust`), a repo-local `.ahjo/<name>.json`, or a host path; `-y` skips the GitHub PAT prompt (set one later with `ahjo repo set-token`). If the repo's config requests `forward_env` names beyond the global list, ahjo asks `[y/N]` per name before running any repo-controlled code; `-y` and non-TTY stdin approve nothing. `--allow-nesting` pre-approves `security.nesting` for Features that request it (e.g. `ahjo/docker`); `--allow-nested-incus` pre-approves `customizations.ahjo.nested_incus` (unbound host loop devices + nesting). Without them ahjo prompts on a terminal and fails non-interactively; `-y` approves neither. |
@@ -481,7 +481,9 @@ sudo ln -sf "$PWD/ahjo" /usr/local/bin/ahjo
 | `ahjo shell <alias> [--update] [--force]` | Start the container if needed, wire SSH proxy + sshd, attach an interactive bash via `incus exec --force-interactive` as the in-container `ubuntu` user. `--update` shuts down and deletes the existing container first so the next attach builds a fresh one from the repo's base container (not for the default branch, which is that container); the host keys, registry entry, and ssh port are preserved. `--force` (with `--update`) skips the `/repo` cleanliness check and recreates even when uncommitted/unpushed work is present. |
 | `ahjo claude <alias> [--update] [--force] [--container-config <stack\|path>]` | Same prep as `ahjo shell`, but launches `claude` inside the container instead of dropping to a shell. `--update`/`--force` behave as for `ahjo shell`; `--container-config` resolves the stack the same way as `ahjo repo add` on first launch. |
 | `ahjo codex <alias> [--update] [--force] [--container-config <stack\|path>]` | Same as `ahjo claude`, but launches Codex. Needs `ahjo harness enable codex` first. |
-| `ahjo harness list` / `enable <id>` / `login <id>` / `disable <id>` | Choose which coding agents containers get. You log in once on the host, and ahjo passes the login to every repo's containers. Claude Code can't be disabled. See [docs/HARNESSES.md](docs/HARNESSES.md). |
+| `ahjo agy <alias> [--update] [--force] [--container-config <stack\|path>]` | Same as `ahjo claude`, but launches Google's Antigravity CLI. Needs `ahjo harness enable agy` first. |
+| `ahjo opencode <alias> [--update] [--force] [--container-config <stack\|path>]` | Same as `ahjo claude`, but launches OpenCode. Needs `ahjo harness enable opencode` first. |
+| `ahjo harness list` / `enable <id>` / `login <id>` / `disable <id>` | Choose which coding agents containers get. You log in once on the host, and ahjo passes the login to every repo's containers. For OpenCode, `login` saves provider API keys instead. Claude Code can't be disabled. See [docs/HARNESSES.md](docs/HARNESSES.md). |
 | `ahjo ide <alias>` | Open an SSH-capable IDE on the branch container. Detects the IDEs installed on the host (Cursor, VS Code, VS Code Insiders, Windsurf, Zed) and opens the chosen one over ssh-remote — the same detection + launch as the `i` picker in `ahjo top`. A lone detected IDE opens directly; with several, ahjo prompts on a TTY. The container must be running (`ahjo shell <alias>` starts it). |
 | `ahjo ssh <alias>` | `exec ssh` into the container using the generated ssh-config (Mac-side or in-VM). |
 | `ahjo expose <alias> <container-port>` | Manually add an Incus proxy device exposing a container port on `127.0.0.1`. |
@@ -495,7 +497,7 @@ sudo ln -sf "$PWD/ahjo" /usr/local/bin/ahjo
 | `ahjo nuke [-y]` | Tear down everything `init` built so it can be rebuilt: containers, `ahjo-base` + `ahjo-osbase` images (and any leftover `coi-default` from a pre-Phase-1 install), host keys, port allocations. Clears the branch and repo entries from the registry; keeps `~/.ahjo/{config.toml,profiles}`. On macOS it instead stops and deletes the Lima VM, which takes the VM's own `~/.ahjo` (its `config.toml` and registry) with it, removes the Mac-side `~/.ahjo/cache`, unloads the paste daemon and strips ahjo's block from `~/.ssh/config`; it leaves the Mac-side `~/.ahjo/{config.toml,registry.toml,profiles,repos}` alone. |
 | `ahjo --version` | Print the version baked into the binary. (`ahjo version` also works on macOS; on Linux use the `--version` flag.) |
 
-Global config: `~/.ahjo/config.toml` (optional). See [`internal/config/config.go`](internal/config/config.go) for fields — currently `forward_env`, `port_range`, `auto_expose`, `network`, and `harnesses` (managed by `ahjo harness`).
+Global config: `~/.ahjo/config.toml` (optional). See [`internal/config/config.go`](internal/config/config.go) for fields — currently `forward_env`, `port_range`, `auto_expose`, `network`, and `harnesses` and `opencode_env` (both managed by `ahjo harness`).
 
 The `[auto_expose]` section controls automatic forwarding of container TCP
 loopback listeners to the host:

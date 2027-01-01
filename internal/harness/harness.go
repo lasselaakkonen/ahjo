@@ -11,8 +11,10 @@ import "strings"
 type ID string
 
 const (
-	Claude ID = "claude"
-	Codex  ID = "codex"
+	Claude   ID = "claude"
+	Codex    ID = "codex"
+	Agy      ID = "agy"
+	Opencode ID = "opencode"
 )
 
 // Harness is one row of the registry.
@@ -23,11 +25,23 @@ type Harness struct {
 	// LaunchArgs are passed when ahjo launches the harness itself. They skip
 	// approval prompts: the container is the security boundary.
 	LaunchArgs []string
+	// KeysOnly means the harness needs nothing on the host but saved API keys:
+	// no CLI, no login. ahjo forwards the keys as environment variables.
+	KeysOnly bool
+	// Risk is what the user must know before enabling it. When set, init's
+	// question defaults to no even if the CLI is installed.
+	Risk string
 }
 
 var all = []Harness{
 	{ID: Claude, Name: "Claude Code", Binary: "claude", LaunchArgs: []string{"--dangerously-skip-permissions"}},
 	{ID: Codex, Name: "Codex", Binary: "codex", LaunchArgs: []string{"--dangerously-bypass-approvals-and-sandbox"}},
+	{ID: Agy, Name: "Antigravity", Binary: "agy", LaunchArgs: []string{"--dangerously-skip-permissions"},
+		Risk: "Its Google login is copied into every container, for all repos. Code running in a container\n" +
+			"could keep using that login, also from elsewhere, until you revoke it in your Google account."},
+	// --standalone: opencode's shared background server keeps the environment
+	// it was started with, so it could miss keys added since.
+	{ID: Opencode, Name: "OpenCode", Binary: "opencode", LaunchArgs: []string{"--standalone", "--auto"}, KeysOnly: true},
 }
 
 // All returns every harness this binary supports, in display order.

@@ -54,6 +54,13 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	// Nor depend on, or print, credentials exported in the developer's shell.
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_TOKEN") {
+			_ = os.Unsetenv(name)
+		}
+	}
 	os.Setenv("HOME", dir)
 	os.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
 	loginShell = []string{"/bin/false"}

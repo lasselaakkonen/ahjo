@@ -27,6 +27,11 @@ const OptionHarnesses = "HARNESSES"
 //go:embed feature/codex-config.sh
 var CodexConfigScript string
 
+// AgyConfigScript is the same for agy's settings.json.
+//
+//go:embed feature/agy-config.sh
+var AgyConfigScript string
+
 // Materialize copies the embedded feature dir into dst. Mode handling (exec
 // bit on *.sh) is shared with every built-in Feature via featurefs.Materialize.
 func Materialize(dst string) error {

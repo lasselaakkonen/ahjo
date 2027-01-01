@@ -310,7 +310,8 @@ func printUsage() {
 Usage:
   ahjo init [--yes] [--harnesses <list>|none]
                                  one-time setup, host + VM, end-to-end; --harnesses
-                                 enables extra coding agents (e.g. codex) without asking
+                                 enables extra coding agents (codex, agy, opencode)
+                                 without asking
   ahjo update [--yes]            push the current ahjo binary into the VM, then refresh
                                  the coding agents + the ahjo-base image (devcontainer
                                  Feature pipeline) inside the VM

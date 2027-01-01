@@ -15,35 +15,48 @@ import (
 	"github.com/lasselaakkonen/ahjo/internal/paths"
 )
 
-// harnessesAssignment matches the top-level `harnesses = [...]` assignment,
-// which may span lines.
-var harnessesAssignment = regexp.MustCompile(`(?m)^[ \t]*harnesses[ \t]*=[ \t]*\[[^\]]*\]`)
+// listAssignment matches the top-level `<key> = [...]` assignment, which may
+// span lines.
+func listAssignment(key string) *regexp.Regexp {
+	return regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(key) + `[ \t]*=[ \t]*\[[^\]]*\]`)
+}
 
 // SetHarness enables or disables one harness in config.toml. The caller holds
 // lockfile.Acquire.
+func SetHarness(id string, enabled bool) error {
+	return setListEntry("harnesses", func(c *Config) []string {
+		if enabled && len(c.Harnesses) == 0 {
+			return []string{"claude"} // implied, but clearer when written out
+		}
+		return c.Harnesses
+	}, id, enabled)
+}
+
+// SetOpencodeEnv adds a variable name to opencode_env, or removes it. The
+// caller holds lockfile.Acquire.
+func SetOpencodeEnv(name string, listed bool) error {
+	return setListEntry("opencode_env", func(c *Config) []string { return c.OpencodeEnv }, name, listed)
+}
+
+// setListEntry adds entry to, or removes it from, the top-level list named key.
 //
-// It edits only the `harnesses` assignment instead of using Save: users edit
+// It edits only that assignment instead of using Save: users edit
 // this file by hand, and Save would drop their comments and any key a newer
 // ahjo wrote, and freeze today's defaults into it. Names this binary doesn't
 // know stay in the list for the same reason.
-func SetHarness(id string, enabled bool) error {
+func setListEntry(key string, current func(*Config) []string, entry string, present bool) error {
 	c, err := Load() // also refuses a broken or newer-version file
 	if err != nil {
 		return err
 	}
-	if slices.Contains(c.Harnesses, id) == enabled {
+	names := slices.Clone(current(c))
+	if slices.Contains(names, entry) == present {
 		return nil
 	}
-	names := slices.Clone(c.Harnesses)
-	if enabled {
-		if len(names) == 0 {
-			names = []string{"claude"} // implied, but clearer when written out
-		}
-		if !slices.Contains(names, id) {
-			names = append(names, id)
-		}
+	if present {
+		names = append(names, entry)
 	} else {
-		names = slices.DeleteFunc(names, func(n string) bool { return n == id })
+		names = slices.DeleteFunc(names, func(n string) bool { return n == entry })
 	}
 
 	b, err := os.ReadFile(paths.ConfigPath())
@@ -52,7 +65,7 @@ func SetHarness(id string, enabled bool) error {
 	} else if err != nil {
 		return fmt.Errorf("read config: %w", err)
 	}
-	out, err := replaceHarnesses(string(b), names)
+	out, err := replaceList(string(b), key, names)
 	if err != nil {
 		return err
 	}
@@ -62,20 +75,20 @@ func SetHarness(id string, enabled bool) error {
 // tomlString matches a one-line TOML string, basic or literal.
 var tomlString = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'[^']*'`)
 
-// replaceHarnesses returns body with its harnesses list set to names. The
+// replaceList returns body with its top-level list named key set to names. The
 // result is parsed again and compared, so an unusual layout yields an error
 // rather than a damaged file. So does a comment inside the list, which would
 // otherwise be lost.
-func replaceHarnesses(body string, names []string) (string, error) {
+func replaceList(body, key string, names []string) (string, error) {
 	quoted := make([]string, len(names))
 	for i, n := range names {
 		quoted[i] = strconv.Quote(n)
 	}
-	line := "harnesses = [" + strings.Join(quoted, ", ") + "]"
+	line := key + " = [" + strings.Join(quoted, ", ") + "]"
 
 	var out string
 	manual := fmt.Errorf("could not update %s safely; set this line in it by hand: %s", paths.ConfigPath(), line)
-	if loc := harnessesAssignment.FindStringIndex(body); loc != nil {
+	if loc := listAssignment(key).FindStringIndex(body); loc != nil {
 		// A # inside a quoted name is not a comment.
 		if strings.Contains(tomlString.ReplaceAllString(body[loc[0]:loc[1]], ""), "#") {
 			return "", manual
@@ -93,9 +106,9 @@ func replaceHarnesses(body string, names []string) (string, error) {
 	for i, n := range names {
 		want[i] = n
 	}
-	ok := errBefore == nil && errAfter == nil && reflect.DeepEqual(after["harnesses"], want)
-	delete(before, "harnesses")
-	delete(after, "harnesses")
+	ok := errBefore == nil && errAfter == nil && reflect.DeepEqual(after[key], want)
+	delete(before, key)
+	delete(after, key)
 	if !ok || !reflect.DeepEqual(before, after) {
 		return "", manual
 	}
