@@ -720,6 +720,43 @@ func TestHostCodexAPIKeyBesideLogin(t *testing.T) {
 	}
 }
 
+// LoggedIn runs on every `ahjo top` tick, so it must start nothing and leave
+// the login alone, even one that is due for renewal.
+func TestLoggedInOnlyReadsFiles(t *testing.T) {
+	dir := setup(t, "ok")
+	marker := filepath.Join(t.TempDir(), "started")
+	set(t, &loginShell, []string{"/usr/bin/touch", marker})
+	t.Setenv(tokenstore.TokenEnv, "")
+
+	for _, h := range All() {
+		if LoggedIn(h.ID) {
+			t.Errorf("%s logged in without a login", h.ID)
+		}
+	}
+	if LoggedIn("zzz") {
+		t.Error("unknown harness logged in")
+	}
+
+	writeAuth(t, dir, authDoc(-time.Hour))
+	before, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !LoggedIn(Codex) {
+		t.Error("renewable Codex login not reported")
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("auth.json changed (%v)", err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a login shell was started: %v", err)
+	}
+	if c := calls(t, dir); c != nil {
+		t.Errorf("codex was run: %q", c)
+	}
+}
+
 func TestHostClaude(t *testing.T) {
 	setup(t, "ok")
 	t.Setenv(tokenstore.TokenEnv, "")

@@ -73,6 +73,7 @@ func TestTextInputActive(t *testing.T) {
 		inputMirrorTarget: true,
 		inputForward:      true,
 		inputIDE:          false,
+		inputHarness:      false,
 		inputRunTarget:    false,
 	}
 	for mode, want := range cases {

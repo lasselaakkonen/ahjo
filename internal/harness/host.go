@@ -54,8 +54,22 @@ func Host(id ID) HostStatus {
 	if !ok {
 		return HostStatus{Detail: "unknown harness"}
 	}
-	st := HostStatus{Installed: onPath(h.Binary)}
-	switch id {
+	return hostStatus(h, onPath(h.Binary))
+}
+
+// LoggedIn is Host's LoggedIn without the login shell, cheap enough for
+// `ahjo top` to ask on every refresh. It assumes the CLI is installed, so an
+// expired login that only an installed CLI could renew counts as logged in.
+func LoggedIn(id ID) bool {
+	h, ok := Get(id)
+	return ok && hostStatus(h, true).LoggedIn
+}
+
+// hostStatus must only read files: it runs every couple of seconds while
+// `ahjo top` is open. Starting processes or renewing a login belongs elsewhere.
+func hostStatus(h Harness, installed bool) HostStatus {
+	st := HostStatus{Installed: installed}
+	switch h.ID {
 	case Claude:
 		if v, _ := tokenstore.Lookup(tokenstore.TokenEnv); v != "" {
 			st.LoggedIn = true
